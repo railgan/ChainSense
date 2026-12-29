@@ -633,7 +633,7 @@ local function StartReverseIndexBuild()
                         else
                             bucket[#bucket + 1] = qid
                         end
-                    elseif areaID < 0 and getStartedBy and getNpcSpawns then
+                    elseif areaID < 0 and (CLASS_SORTS[areaID] or PROFESSION_SORTS[areaID]) and getStartedBy and getNpcSpawns then
                         local startedBy = getStartedBy(qid)
                         local npcs = type(startedBy) == "table" and startedBy[1]
                         if type(npcs) == "table" and npcs[1] then
@@ -2100,14 +2100,18 @@ local function HasAnyNpcSpawn(npcIds)
     if type(npcIds) ~= "table" or #npcIds == 0 then
         return false
     end
+    local playerFaction = GetPlayerFactionLetter()
     local getSpawns = (providerType == "QuestieDB" and libQDB and libQDB.Npc and libQDB.Npc.spawns) or nil
-    if not getSpawns then
-        return true -- cannot check spawns; don't over-filter
-    end
     for i = 1, #npcIds do
-        local sp = getSpawns(npcIds[i])
-        if type(sp) == "table" and next(sp) ~= nil then
-            return true
+        local npcID = npcIds[i]
+        if IsNpcFriendlyToPlayer(npcID, playerFaction) then
+            if not getSpawns then
+                return true -- cannot check spawns; friendly check passed
+            end
+            local sp = getSpawns(npcID)
+            if type(sp) == "table" and next(sp) ~= nil then
+                return true
+            end
         end
     end
     return false
@@ -2148,35 +2152,52 @@ local function IsQuestObtainableForPrep(qid)
         return false
     end
 
-    -- 2. Skip quests requiring professions or specializations the player does not have
+    -- 2. Skip holiday, seasonal, battleground, and other non-class/non-profession negative sorts
+    local zoneOrSort = QField(qid, "zoneOrSort") or 0
+    if zoneOrSort < 0 and not CLASS_SORTS[zoneOrSort] and not PROFESSION_SORTS[zoneOrSort] then
+        return false
+    end
+
+    -- 3. Skip quests requiring professions or specializations the player does not have
     if not PlayerMeetsProfessionRequirements(qid) then
         return false
     end
 
-    -- 3. Skip leftover SoD Nightmare Incursion missions even when Questie itself isn't loaded
+    -- 4. Skip leftover SoD Nightmare Incursion missions even when Questie itself isn't loaded
     local qName = QField(qid, "name")
     if IsSodIncursionMission(qid, qName) then
         return false
     end
 
-    -- 4. Require at least one valid starter (and spawned starter NPC/Object when spawn data is available)
+    -- 5. Skip breadcrumbs / skipped chain steps whose target or follow-up is already completed
+    local breadTarget = QField(qid, "breadcrumbForQuestId") or 0
+    if breadTarget > 0 and IsQuestCompleted(breadTarget) then
+        return false
+    end
+    local nextInChain = QField(qid, "nextQuestInChain") or 0
+    if nextInChain > 0 and IsQuestCompleted(nextInChain) then
+        return false
+    end
+
+    -- 6. Require at least one valid starter (quests with nil startedBy are unobtainable/placeholder)
     local startedBy = QField(qid, "startedBy")
-    if type(startedBy) == "table" then
-        local npcs = startedBy[1]
-        local objs = startedBy[2]
-        local items = startedBy[3]
-        local hasNpc = (type(npcs) == "table" and #npcs > 0)
-        local hasObj = (type(objs) == "table" and #objs > 0)
-        local hasItem = (type(items) == "table" and #items > 0)
-        if not hasNpc and not hasObj and not hasItem then
+    if type(startedBy) ~= "table" then
+        return false
+    end
+    local npcs = startedBy[1]
+    local objs = startedBy[2]
+    local items = startedBy[3]
+    local hasNpc = (type(npcs) == "table" and #npcs > 0)
+    local hasObj = (type(objs) == "table" and #objs > 0)
+    local hasItem = (type(items) == "table" and #items > 0)
+    if not hasNpc and not hasObj and not hasItem then
+        return false
+    end
+    if not hasItem then
+        local npcSpawned = hasNpc and HasAnyNpcSpawn(npcs)
+        local objSpawned = hasObj and HasAnyObjectSpawn(objs)
+        if not npcSpawned and not objSpawned then
             return false
-        end
-        if not hasItem then
-            local npcSpawned = hasNpc and HasAnyNpcSpawn(npcs)
-            local objSpawned = hasObj and HasAnyObjectSpawn(objs)
-            if not npcSpawned and not objSpawned then
-                return false
-            end
         end
     end
 
@@ -2503,42 +2524,61 @@ function ns.GetZoneQuestXP(uiMapID, overridePlayerLevel)
         unknownXpCount = 0,
     }
 
+    -- Detect if this map is an overworld zone (has at least one non-dungeon, non-raid area)
+    local isOverworldMap = false
+    for a = 1, #areas do
+        local aid = areas[a]
+        if not RAID_AREAS[aid] and not (dungeonAreaSet and dungeonAreaSet[aid]) then
+            isOverworldMap = true
+            break
+        end
+    end
+
     local seenQuest = {}
     for a = 1, #areas do
-        local qList = zoneQuests[areas[a]]
-        if qList then
-            for i = 1, #qList do
-                local qid = qList[i]
-                if not seenQuest[qid] then
-                    seenQuest[qid] = true
-                    if IsQuestForPlayer(qid)
-                        and not IsQuestCompleted(qid)
-                        and not IsExclusiveQuestCompleted(qid)
-                        and IsQuestObtainableForPrep(qid) then
-                        local _, isRepeatable = GetQuestRepeatability(qid)
-                        if not isRepeatable then
-                            local xpRow = questXpDB[qid]
-                            local xpLevel = type(xpRow) == "table" and xpRow[1] or nil
-                            local baseXP = type(xpRow) == "table" and xpRow[2] or nil
-                            local qLevel = QField(qid, "questLevel") or 0
-                            local effLevel = (qLevel > 0 and qLevel) or (xpLevel and xpLevel > 0 and xpLevel) or 0
+        local areaID = areas[a]
+        if not (isOverworldMap and (RAID_AREAS[areaID] or (dungeonAreaSet and dungeonAreaSet[areaID]))) then
+            local qList = zoneQuests[areaID]
+            if qList then
+                for i = 1, #qList do
+                    local qid = qList[i]
+                    if not seenQuest[qid] then
+                        seenQuest[qid] = true
+                        if IsQuestForPlayer(qid)
+                            and not IsQuestCompleted(qid)
+                            and not IsExclusiveQuestCompleted(qid)
+                            and IsQuestObtainableForPrep(qid) then
+                            local _, isRepeatable = GetQuestRepeatability(qid)
+                            if not isRepeatable then
+                                local reqLevel = QField(qid, "requiredLevel") or 0
+                                local reqMaxLevel = QField(qid, "requiredMaxLevel") or 0
+                                local meetsLevel = (reqLevel <= 0 or playerLevel >= reqLevel)
+                                    and (reqMaxLevel <= 0 or playerLevel <= reqMaxLevel)
+                                if meetsLevel then
+                                    local xpRow = questXpDB[qid]
+                                    local xpLevel = type(xpRow) == "table" and xpRow[1] or nil
+                                    local baseXP = type(xpRow) == "table" and xpRow[2] or nil
+                                    local qLevel = QField(qid, "questLevel") or 0
+                                    local effLevel = (qLevel > 0 and qLevel) or (xpLevel and xpLevel > 0 and xpLevel) or 0
 
-                            if effLevel > 0 then
-                                local tier = ns.ClassifyQuestDifficulty(effLevel, playerLevel)
-                                local bucket = summary[tier]
-                                if bucket then
-                                    if xpLevel and xpLevel > 0 and baseXP and baseXP > 0 then
-                                        local earnedXP = isMaxLevel and 0 or ComputeForeverScaledXP(baseXP, xpLevel, playerLevel)
-                                        bucket.count = bucket.count + 1
-                                        bucket.xp = bucket.xp + earnedXP
-                                        summary.totalCount = summary.totalCount + 1
-                                        summary.totalXP = summary.totalXP + earnedXP
-                                        if tier ~= "grey" then
-                                            summary.activeCount = summary.activeCount + 1
-                                            summary.activeXP = summary.activeXP + earnedXP
+                                    if effLevel > 0 then
+                                        local tier = ns.ClassifyQuestDifficulty(effLevel, playerLevel)
+                                        local bucket = summary[tier]
+                                        if bucket then
+                                            if xpLevel and xpLevel > 0 and baseXP and baseXP > 0 then
+                                                local earnedXP = isMaxLevel and 0 or ComputeForeverScaledXP(baseXP, xpLevel, playerLevel)
+                                                bucket.count = bucket.count + 1
+                                                bucket.xp = bucket.xp + earnedXP
+                                                summary.totalCount = summary.totalCount + 1
+                                                summary.totalXP = summary.totalXP + earnedXP
+                                                if tier ~= "grey" then
+                                                    summary.activeCount = summary.activeCount + 1
+                                                    summary.activeXP = summary.activeXP + earnedXP
+                                                end
+                                            else
+                                                summary.unknownXpCount = summary.unknownXpCount + 1
+                                            end
                                         end
-                                    else
-                                        summary.unknownXpCount = summary.unknownXpCount + 1
                                     end
                                 end
                             end
