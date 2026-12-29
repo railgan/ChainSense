@@ -12,7 +12,8 @@ No bloat, no map clutter — it answers two questions at a glance so you can pri
 - **Quest Pickup Window**: Shows a clean banner below the NPC quest dialog when accepting/viewing a quest. **Hover the banner** to see the **entire quest chain**, or **click it** to open the **Chain Inspector**.
 - **Quest Log**: Adds ultra-compact right-aligned chain tags (`D 1/4>`, `R 2/6>`, `2/5>`, `D 4/4`) to quest rows and a detail banner above the selected quest panel (**hover the banner** for the full chain, or **click it** to open the **Chain Inspector**; hovering quest links/pins also lists all steps).
 - **Chain Inspector Popup**: Clicking any ChainSense banner or the Target Badge opens a movable, scrollable popup listing every step in the chain. Click any step to inspect per-step **objectives, zone, level gates, start/turn-in NPCs, XP, and reputation rewards** (re-click to toggle closed; switches automatically as you select other chain quests).
-- **World Map Zone Prep**: When viewing any zone on the World Map that has buyable quest items for uncompleted leveling quests, a compact **`Prep (N)`** button appears in the bottom-left corner. Click it to see **Vendor** and **Auction House** items you can buy before heading there — with live bag/bank counts, hover item + quest tooltips, `[All]`/`[Vendor]`/`[AH]` filters, and **Shift+Click** to paste item links into chat or the Auction House search bar.
+- **World Map Zone Prep**: When viewing any zone on the World Map that has buyable quest items for uncompleted leveling quests, a compact **`Prep (N)`** button appears in the bottom-left corner. Click it to see **Vendor** and **Auction House** items you can buy before heading there — with required quantities (`4x Frost Oil`), difficulty-colored quest levels (`Lv 35–42`), live bag/bank counts (`Have 2/4`), **`[All]` / `[My Lv]` / `[Vendor]` / `[AH]`** filters, hover item + quest tooltips, and **Shift+Click** to paste item links into chat or the Auction House search bar. Automatically excludes BoP items, Quest Items, quests for professions you haven't learned, completed/repeatable quests, and unobtainable quests.
+- **World Map Zone Quest XP**: Displays a compact, color-coded **`XP: G … Y … O … R …`** pill at the bottom-left of the World Map (and inside the Zone Prep header) showing how much quest XP you can earn in the selected area from **Green**, **Yellow**, **Orange**, and **Red** quests using WoW: Forever's exact XP scaling. **Hover the pill** for a full breakdown with quest counts, exact XP per difficulty tier, total available XP, and the **% of your current level** it represents. Updates automatically as you turn in quests or level up.
 
 ## Installation (WoW: Forever)
 1. Copy the `ChainSense` folder into:
@@ -20,7 +21,7 @@ No bloat, no map clutter — it answers two questions at a glance so you can pri
    World of Warcraft/_forever_/Interface/AddOns/ChainSense/
    ```
    *(Make sure `ChainSense.toc` and `ChainSense_Camelot.toc` sit directly inside `AddOns/ChainSense/`.)*
-2. *(Recommended)* Install **QuestieDB** (or **Questie + QuestieDB** for WoW Forever) so ChainSense can read the full Classic + WoW Forever quest-chain graph. Without QuestieDB, ChainSense still works using Blizzard's built-in `C_QuestLine` / `C_QuestLog` APIs as a fallback; quests not yet present in QuestieDB (or without Blizzard quest-line data) are shown honestly as **Unknown** rather than **Standalone**.
+2. *(Recommended)* Install **QuestieDB** (or **Questie + QuestieDB** for WoW Forever) so ChainSense can read the full Classic + WoW Forever quest-chain graph, buyable quest items, and quest XP data. Without QuestieDB, ChainSense still works using Blizzard's built-in `C_QuestLine` / `C_QuestLog` APIs as a fallback; quests not yet present in QuestieDB (or without Blizzard quest-line data) are shown honestly as **Unknown** rather than **Standalone**.
 3. Enable **ChainSense** at character select or type `/reload`.
 
 ## Slash Commands
@@ -29,6 +30,6 @@ No bloat, no map clutter — it answers two questions at a glance so you can pri
 - `/cs target` — Toggle target frame pill badge
 - `/cs log` — Toggle quest log row tags & detail banner
 - `/cs pickup` — Toggle quest pickup banner
-- `/cs prep` — Toggle World Map Zone Prep button & shopping list
+- `/cs prep` — Toggle World Map Zone Prep & Zone Quest XP pill
 - `/cs standalone` — Toggle showing `Standalone` / `Unknown` labels on tooltips & banners
 - `/cs reset` — Reset target badge and chain inspector positions
