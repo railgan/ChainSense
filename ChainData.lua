@@ -1750,7 +1750,41 @@ local function GetNpcName(npcID)
     return nil
 end
 
--- Returns source ("Vendor" | "AH" | nil), itemName, vendorName
+local pendingItemLoads = {} -- [itemID] = true
+local requestedItemLoads = {} -- [itemID] = true (avoid re-requesting invalid/missing IDs)
+local itemLoadRefreshPending = false
+
+local function ScheduleItemLoadRefresh()
+    if itemLoadRefreshPending then
+        return
+    end
+    itemLoadRefreshPending = true
+    local function doRefresh()
+        itemLoadRefreshPending = false
+        WipeTable(zonePrepCache)
+        if ns.RefreshZonePrepUI then
+            ns.RefreshZonePrepUI()
+        end
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.15, doRefresh)
+    else
+        doRefresh()
+    end
+end
+
+local function RequestItemData(itemID)
+    if requestedItemLoads[itemID] then
+        return
+    end
+    requestedItemLoads[itemID] = true
+    if C_Item and C_Item.RequestLoadItemDataByID then
+        pendingItemLoads[itemID] = true
+        pcall(C_Item.RequestLoadItemDataByID, itemID)
+    end
+end
+
+-- Returns source ("Vendor" | "AH" | "PENDING" | nil), itemName, vendorName, alsoDrops
 local function ClassifyBuyableItem(itemID)
     if not itemID or type(itemID) ~= "number" or itemID <= 0 then
         return nil
@@ -1758,48 +1792,95 @@ local function ClassifyBuyableItem(itemID)
 
     local vendors = ItemField(itemID, "vendors")
     local hasVendor = (type(vendors) == "table" and #vendors > 0)
-    local itemClass = ItemField(itemID, "class")
-
     local itemName = ItemField(itemID, "name")
-    local bindType = nil
-    local liveClassID = nil
 
-    if C_Item and C_Item.GetItemInfo then
-        local name, _, _, _, _, _, _, _, _, _, _, classID, _, bType = C_Item.GetItemInfo(itemID)
+    local liveClassID = nil
+    local liveSubClassID = nil
+    local bindType = nil
+    local hasItemInfoAPI = (C_Item and C_Item.GetItemInfo ~= nil)
+
+    if hasItemInfoAPI then
+        local name, _, _, _, _, _, _, _, _, _, _, classID, subClassID, bType = C_Item.GetItemInfo(itemID)
         if name and not ns.IsSecret(name) and name ~= "" then
             itemName = itemName or name
         end
-        if not ns.IsSecret(classID) then liveClassID = classID end
-        if not ns.IsSecret(bType) then bindType = bType end
+        if not ns.IsSecret(classID) and type(classID) == "number" then
+            liveClassID = classID
+        end
+        if not ns.IsSecret(subClassID) and type(subClassID) == "number" then
+            liveSubClassID = subClassID
+        end
+        if not ns.IsSecret(bType) and type(bType) == "number" then
+            bindType = bType
+        end
     end
 
-    if not itemName or itemName == "" then
-        return nil
-    end
-
-    local effectiveClass = liveClassID or itemClass
     local npcDrops = ItemField(itemID, "npcDrops")
     local objDrops = ItemField(itemID, "objectDrops")
     local alsoDrops = (type(npcDrops) == "table" and #npcDrops > 0)
         or (type(objDrops) == "table" and #objDrops > 0)
 
+    -- 1. Vendor-sold items (verify at least one vendor actually spawns in the world when spawn data exists)
     if hasVendor then
-        local vendorName = GetNpcName(vendors[1])
-        return "Vendor", itemName, vendorName, alsoDrops
+        if not itemName or itemName == "" then
+            return nil
+        end
+        local vendorSpawned = true
+        if providerType == "QuestieDB" and libQDB and libQDB.Npc and libQDB.Npc.spawns then
+            vendorSpawned = false
+            for i = 1, #vendors do
+                local sp = libQDB.Npc.spawns(vendors[i])
+                if type(sp) == "table" and next(sp) ~= nil then
+                    vendorSpawned = true
+                    break
+                end
+            end
+        end
+        if vendorSpawned then
+            local vendorName = GetNpcName(vendors[1])
+            return "Vendor", itemName, vendorName, alsoDrops
+        end
     end
 
-    -- Class 12 = Quest Item (almost always soulbound mob drops); exclude unless vendor-sold
-    if effectiveClass == 12 then
-        return nil
+    -- 2. Auction House / tradeable items:
+    -- NEVER guess AH-buyable for uncached items! Request client item data so we can strictly verify bindType & classID.
+    if hasItemInfoAPI then
+        if liveClassID == nil or bindType == nil then
+            if C_Item.RequestLoadItemDataByID and not requestedItemLoads[itemID] then
+                RequestItemData(itemID)
+                return "PENDING"
+            end
+            return nil
+        end
+
+        -- Strictly exclude Bind on Pickup (1), Quest-bound (4), or any non-tradeable bind type.
+        -- Allow only None (0), Bind on Equip (2), and Bind on Use (3).
+        if bindType ~= 0 and bindType ~= 2 and bindType ~= 3 then
+            return nil
+        end
+
+        -- Strictly exclude Quest Items (12)
+        if liveClassID == 12 then
+            return nil
+        end
+
+        -- Allow only genuinely tradeable/buyable item classes:
+        -- 0=Consumable, 1=Container, 2=Weapon, 4=Armor, 5=Reagent, 7=Trade Goods, 9=Recipe, 15/1=Misc Reagent
+        local allowedClass = (liveClassID == 0 or liveClassID == 1 or liveClassID == 2
+            or liveClassID == 4 or liveClassID == 5 or liveClassID == 7 or liveClassID == 9
+            or (liveClassID == 15 and liveSubClassID == 1))
+        if not allowedClass then
+            return nil
+        end
+    else
+        -- Headless test fallback when C_Item.GetItemInfo does not exist
+        local itemClass = ItemField(itemID, "class")
+        if itemClass == nil or itemClass == 12 or itemClass == 15 then
+            return nil
+        end
     end
-    -- bindType 1 = Bind on Pickup (cannot buy on AH)
-    if bindType == 1 then
-        return nil
-    end
-    -- Only include known tradeable/buyable item classes (Consumable=0, Container=1, Weapon=2, Armor=4, Reagent=5, TradeGoods=7, Recipe=9, Misc=15)
-    if effectiveClass ~= nil and effectiveClass ~= 0 and effectiveClass ~= 1 and effectiveClass ~= 2
-        and effectiveClass ~= 4 and effectiveClass ~= 5 and effectiveClass ~= 7 and effectiveClass ~= 9
-        and effectiveClass ~= 15 then
+
+    if not itemName or itemName == "" then
         return nil
     end
 
@@ -2017,6 +2098,7 @@ function ns.GetZonePrepItems(uiMapID)
 
     local byItem = {}
     local seenQuest = {}
+    local hasPending = false
 
     for a = 1, #areas do
         local qList = zoneQuests[areas[a]]
@@ -2063,7 +2145,9 @@ function ns.GetZonePrepItems(uiMapID)
                                     local entry = byItem[itemID]
                                     if not entry then
                                         local source, itemName, vendorName, alsoDrops = ClassifyBuyableItem(itemID)
-                                        if source then
+                                        if source == "PENDING" then
+                                            hasPending = true
+                                        elseif source then
                                             entry = {
                                                 itemID = itemID,
                                                 name = itemName,
@@ -2140,7 +2224,9 @@ function ns.GetZonePrepItems(uiMapID)
         return a.name < b.name
     end)
 
-    zonePrepCache[uiMapID] = result
+    if not hasPending then
+        zonePrepCache[uiMapID] = result
+    end
     return result
 end
 
@@ -2152,11 +2238,20 @@ ns.OnInit(function()
     RefreshPlayerProfessions()
     QueueReverseIndexBuild(false)
 
-    local skillFrame = CreateFrame("Frame")
-    skillFrame:RegisterEvent("SKILL_LINES_CHANGED")
-    skillFrame:SetScript("OnEvent", function()
-        RefreshPlayerProfessions()
-        WipeTable(zonePrepCache)
-        QueueUIRefresh()
+    local evFrame = CreateFrame("Frame")
+    evFrame:RegisterEvent("SKILL_LINES_CHANGED")
+    evFrame:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+    evFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    evFrame:SetScript("OnEvent", function(_, event, arg1)
+        if event == "SKILL_LINES_CHANGED" then
+            RefreshPlayerProfessions()
+            WipeTable(zonePrepCache)
+            QueueUIRefresh()
+        elseif (event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED") and arg1 then
+            if pendingItemLoads[arg1] then
+                pendingItemLoads[arg1] = nil
+                ScheduleItemLoadRefresh()
+            end
+        end
     end)
 end)
