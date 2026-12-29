@@ -15,6 +15,7 @@ local DEFAULTS = {
     targetBadge = true,
     questLog = true,
     questDetail = true,
+    zonePrep = true,
     showStandalone = true,
     badgePoint = nil, -- { point, relPoint, x, y } when manually moved
 }
@@ -152,6 +153,10 @@ SlashCmdList["CHAINSENSE"] = function(msg)
         db.questDetail = not db.questDetail
         ns.Print("Quest pickup banner: " .. (db.questDetail and "ON" or "OFF"))
         if ns.RefreshPickupBanner then ns.RefreshPickupBanner() end
+    elseif cmd == "prep" then
+        db.zonePrep = not db.zonePrep
+        ns.Print("World map zone prep: " .. (db.zonePrep and "ON" or "OFF"))
+        if ns.RefreshZonePrepUI then ns.RefreshZonePrepUI() end
     elseif cmd == "standalone" then
         db.showStandalone = not db.showStandalone
         ns.Print("Show 'Standalone' label: " .. (db.showStandalone and "ON" or "OFF"))
@@ -165,16 +170,17 @@ SlashCmdList["CHAINSENSE"] = function(msg)
         ns.Print("Target badge and chain viewer positions reset.")
     elseif cmd == "status" then
         local src = ns.GetDataSourceName and ns.GetDataSourceName() or "Unknown"
-        ns.Print(("v%s | Data: %s | Tooltip: %s | Target: %s | Log: %s | Pickup: %s | Standalone: %s"):format(
+        ns.Print(("v%s | Data: %s | Tooltip: %s | Target: %s | Log: %s | Pickup: %s | Prep: %s | Standalone: %s"):format(
             ns.version,
             src,
             db.tooltip and "ON" or "OFF",
             db.targetBadge and "ON" or "OFF",
             db.questLog and "ON" or "OFF",
             db.questDetail and "ON" or "OFF",
+            db.zonePrep and "ON" or "OFF",
             db.showStandalone and "ON" or "OFF"
         ))
     else
-        ns.Print("Commands: /cs status | tooltip | target | log | pickup | standalone | reset")
+        ns.Print("Commands: /cs status | tooltip | target | log | pickup | prep | standalone | reset")
     end
 end

@@ -12,6 +12,7 @@ No bloat, no map clutter — it answers two questions at a glance so you can pri
 - **Quest Pickup Window**: Shows a clean banner below the NPC quest dialog when accepting/viewing a quest. **Hover the banner** to see the **entire quest chain**, or **click it** to open the **Chain Inspector**.
 - **Quest Log**: Adds ultra-compact right-aligned chain tags (`D 1/4>`, `R 2/6>`, `2/5>`, `D 4/4`) to quest rows and a detail banner above the selected quest panel (**hover the banner** for the full chain, or **click it** to open the **Chain Inspector**; hovering quest links/pins also lists all steps).
 - **Chain Inspector Popup**: Clicking any ChainSense banner or the Target Badge opens a movable, scrollable popup listing every step in the chain. Click any step to inspect per-step **objectives, zone, level gates, start/turn-in NPCs, XP, and reputation rewards** (re-click to toggle closed; switches automatically as you select other chain quests).
+- **World Map Zone Prep**: When viewing any zone on the World Map that has buyable quest items for uncompleted leveling quests, a compact **`Prep (N)`** button appears in the bottom-left corner. Click it to see **Vendor** and **Auction House** items you can buy before heading there — with live bag/bank counts, hover item + quest tooltips, `[All]`/`[Vendor]`/`[AH]` filters, and **Shift+Click** to paste item links into chat or the Auction House search bar.
 
 ## Installation (WoW: Forever)
 1. Copy the `ChainSense` folder into:
@@ -28,5 +29,6 @@ No bloat, no map clutter — it answers two questions at a glance so you can pri
 - `/cs target` — Toggle target frame pill badge
 - `/cs log` — Toggle quest log row tags & detail banner
 - `/cs pickup` — Toggle quest pickup banner
-- `/cs standalone` — Toggle showing `Standalone` / `[Solo]` labels for non-chain quests
-- `/cs reset` — Reset target badge position
+- `/cs prep` — Toggle World Map Zone Prep button & shopping list
+- `/cs standalone` — Toggle showing `Standalone` / `Unknown` labels on tooltips & banners
+- `/cs reset` — Reset target badge and chain inspector positions

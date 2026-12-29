@@ -8,6 +8,8 @@ local libQDB = nil              -- Official LibQuestieDB (contract 6+/7+)
 local legacyQuestieDB = nil     -- QuestieLoader:ImportModule("QuestieDB")
 
 local reverseIndex = nil        -- [questID] = { followUpQuestID, ... }
+local zoneQuests = nil          -- [areaID] = { questID, ... }
+local uiMapToAreas = nil        -- [uiMapID] = { areaID, ... }
 local reverseIndexReady = false
 local reverseIndexTicker = nil
 local reverseIndexDelayPending = false
@@ -126,6 +128,7 @@ local function QueueUIRefresh()
         if ns.RefreshTargetBadge then ns.RefreshTargetBadge() end
         if ns.RefreshQuestLogUI then ns.RefreshQuestLogUI() end
         if ns.RefreshPickupBanner then ns.RefreshPickupBanner() end
+        if ns.RefreshZonePrepUI then ns.RefreshZonePrepUI() end
     end
 
     if C_Timer and C_Timer.After then
@@ -395,22 +398,27 @@ local function StartReverseIndexBuild()
     end
 
     local pending = {}
+    local pendingZones = {}
     local total = #allIds
     local cursor = 1
 
     local getPreSingle = nil
     local getPreGroup = nil
+    local getZoneOrSort = nil
     if providerType == "QuestieDB" and libQDB and libQDB.Quest then
         getPreSingle = libQDB.Quest.preQuestSingle
         getPreGroup = libQDB.Quest.preQuestGroup
+        getZoneOrSort = libQDB.Quest.zoneOrSort
     elseif providerType == "Questie" and legacyQuestieDB then
         local querySingle = legacyQuestieDB.QueryQuestSingle
         getPreSingle = function(qid) return querySingle(qid, "preQuestSingle") end
         getPreGroup = function(qid) return querySingle(qid, "preQuestGroup") end
+        getZoneOrSort = function(qid) return querySingle(qid, "zoneOrSort") end
     end
 
-    if not getPreSingle and not getPreGroup then
+    if not getPreSingle and not getPreGroup and not getZoneOrSort then
         reverseIndex = {}
+        zoneQuests = {}
         reverseIndexReady = true
         return
     end
@@ -435,6 +443,17 @@ local function StartReverseIndexBuild()
                     end
                 end
             end
+            if getZoneOrSort then
+                local areaID = getZoneOrSort(qid)
+                if type(areaID) == "number" and areaID > 0 then
+                    local bucket = pendingZones[areaID]
+                    if not bucket then
+                        pendingZones[areaID] = { qid }
+                    else
+                        bucket[#bucket + 1] = qid
+                    end
+                end
+            end
         end
         cursor = limit + 1
 
@@ -444,6 +463,7 @@ local function StartReverseIndexBuild()
                 reverseIndexTicker = nil
             end
             reverseIndex = pending
+            zoneQuests = pendingZones
             reverseIndexReady = true
             WipeTable(chainCache)
             QueueUIRefresh()
@@ -1492,6 +1512,262 @@ function ns.AddChainStepsToTooltip(tooltip, info, indent)
     end
 
     return true
+end
+
+--------------------------------------------------------------------------------
+-- Zone Prep: Buyable Quest Items for Any Selected World Map Zone
+--------------------------------------------------------------------------------
+local function EnsureUiMapIndex()
+    if uiMapToAreas ~= nil then
+        return
+    end
+    uiMapToAreas = {}
+
+    if providerType ~= "QuestieDB" or not (libQDB and libQDB.Support and libQDB.Support.Get) then
+        return
+    end
+
+    local ok, zoneDB = pcall(libQDB.Support.Get, "ZoneDB")
+    if not ok or type(zoneDB) ~= "table" then
+        return
+    end
+
+    local raw = (type(zoneDB.private) == "table" and zoneDB.private.areaIdToUiMapId)
+        or zoneDB.areaIdToUiMapId
+    local mapping = nil
+    if type(raw) == "table" then
+        mapping = raw
+    elseif type(raw) == "string" and loadstring then
+        local fn = loadstring(raw)
+        if fn then
+            local okLoad, tbl = pcall(fn)
+            if okLoad and type(tbl) == "table" then
+                mapping = tbl
+            end
+        end
+    end
+
+    if type(mapping) ~= "table" then
+        return
+    end
+
+    for areaID, mapID in pairs(mapping) do
+        if type(areaID) == "number" and type(mapID) == "number" and mapID > 0 then
+            local list = uiMapToAreas[mapID]
+            if not list then
+                uiMapToAreas[mapID] = { areaID }
+            else
+                list[#list + 1] = areaID
+            end
+        end
+    end
+end
+
+local function ItemField(itemID, field)
+    if providerType == "QuestieDB" and libQDB and libQDB.Item then
+        local fn = libQDB.Item[field]
+        if fn then
+            return fn(itemID)
+        end
+    elseif providerType == "Questie" and legacyQuestieDB and legacyQuestieDB.QueryItemSingle then
+        return legacyQuestieDB.QueryItemSingle(itemID, field)
+    end
+    return nil
+end
+
+local function GetNpcName(npcID)
+    if not npcID or npcID <= 0 then
+        return nil
+    end
+    if providerType == "QuestieDB" and libQDB and libQDB.Npc and libQDB.Npc.name then
+        local n = libQDB.Npc.name(npcID)
+        if type(n) == "string" and n ~= "" then return n end
+    elseif providerType == "Questie" and legacyQuestieDB and legacyQuestieDB.QueryNPCSingle then
+        local n = legacyQuestieDB.QueryNPCSingle(npcID, "name")
+        if type(n) == "string" and n ~= "" then return n end
+    end
+    return nil
+end
+
+-- Returns source ("Vendor" | "AH" | nil), itemName, vendorName
+local function ClassifyBuyableItem(itemID)
+    if not itemID or type(itemID) ~= "number" or itemID <= 0 then
+        return nil
+    end
+
+    local vendors = ItemField(itemID, "vendors")
+    local hasVendor = (type(vendors) == "table" and #vendors > 0)
+    local itemClass = ItemField(itemID, "class")
+
+    local itemName = ItemField(itemID, "name")
+    local bindType = nil
+    local liveClassID = nil
+
+    if C_Item and C_Item.GetItemInfo then
+        local name, _, _, _, _, _, _, _, _, _, _, classID, _, bType = C_Item.GetItemInfo(itemID)
+        if name and not ns.IsSecret(name) and name ~= "" then
+            itemName = itemName or name
+        end
+        if not ns.IsSecret(classID) then liveClassID = classID end
+        if not ns.IsSecret(bType) then bindType = bType end
+    end
+
+    if not itemName or itemName == "" then
+        return nil
+    end
+
+    local effectiveClass = liveClassID or itemClass
+
+    if hasVendor then
+        local vendorName = GetNpcName(vendors[1])
+        return "Vendor", itemName, vendorName
+    end
+
+    -- Class 12 = Quest Item (almost always soulbound mob drops); exclude unless vendor-sold
+    if effectiveClass == 12 then
+        return nil
+    end
+    -- bindType 1 = Bind on Pickup (cannot buy on AH)
+    if bindType == 1 then
+        return nil
+    end
+    -- Only include known tradeable/buyable item classes (Consumable=0, Container=1, Weapon=2, Armor=4, Reagent=5, TradeGoods=7, Recipe=9, Misc=15)
+    if effectiveClass ~= nil and effectiveClass ~= 0 and effectiveClass ~= 1 and effectiveClass ~= 2
+        and effectiveClass ~= 4 and effectiveClass ~= 5 and effectiveClass ~= 7 and effectiveClass ~= 9
+        and effectiveClass ~= 15 then
+        return nil
+    end
+
+    return "AH", itemName, nil
+end
+
+function ns.IsZonePrepReady()
+    return reverseIndexReady and (providerType ~= "Blizzard")
+end
+
+-- Returns sorted list of buyable quest items for uncompleted leveling quests in uiMapID
+function ns.GetZonePrepItems(uiMapID)
+    if not uiMapID or type(uiMapID) ~= "number" or uiMapID <= 0 or providerType == "Blizzard" then
+        return {}
+    end
+
+    if not reverseIndexReady then
+        if not reverseIndexTicker and not (C_Timer and C_Timer.NewTicker) then
+            StartReverseIndexBuild()
+        else
+            return {}
+        end
+    end
+
+    EnsureUiMapIndex()
+    local areas = uiMapToAreas and uiMapToAreas[uiMapID]
+    if not areas or #areas == 0 or not zoneQuests then
+        return {}
+    end
+
+    local byItem = {}
+    local seenQuest = {}
+
+    for a = 1, #areas do
+        local qList = zoneQuests[areas[a]]
+        if qList then
+            for i = 1, #qList do
+                local qid = qList[i]
+                if not seenQuest[qid] then
+                    seenQuest[qid] = true
+                    if IsQuestForPlayer(qid) and not IsQuestCompleted(qid) then
+                        local _, isRepeatable = GetQuestRepeatability(qid)
+                        if not isRepeatable then
+                            local sourceItem = QField(qid, "sourceItemId") or 0
+                            local candidateItems = nil
+
+                            local objectives = QField(qid, "objectives")
+                            if type(objectives) == "table" and type(objectives[3]) == "table" then
+                                local itemObjs = objectives[3]
+                                for j = 1, #itemObjs do
+                                    local row = itemObjs[j]
+                                    local itemID = type(row) == "table" and row[1] or row
+                                    if type(itemID) == "number" and itemID > 0 and itemID ~= sourceItem then
+                                        candidateItems = candidateItems or {}
+                                        candidateItems[itemID] = true
+                                    end
+                                end
+                            end
+
+                            local reqSrc = QField(qid, "requiredSourceItems")
+                            if type(reqSrc) == "table" then
+                                for j = 1, #reqSrc do
+                                    local itemID = reqSrc[j]
+                                    if type(itemID) == "number" and itemID > 0 and itemID ~= sourceItem then
+                                        candidateItems = candidateItems or {}
+                                        candidateItems[itemID] = true
+                                    end
+                                end
+                            end
+
+                            if candidateItems then
+                                local qLevel = QField(qid, "questLevel") or 0
+                                local qName = ns.GetSafeQuestTitle(qid) or ("Quest #" .. tostring(qid))
+                                for itemID in pairs(candidateItems) do
+                                    local entry = byItem[itemID]
+                                    if not entry then
+                                        local source, itemName, vendorName = ClassifyBuyableItem(itemID)
+                                        if source then
+                                            entry = {
+                                                itemID = itemID,
+                                                name = itemName,
+                                                source = source,
+                                                vendorName = vendorName,
+                                                minQuestLevel = (qLevel > 0) and qLevel or 999,
+                                                quests = {},
+                                            }
+                                            byItem[itemID] = entry
+                                        end
+                                    end
+                                    if entry then
+                                        if qLevel > 0 and qLevel < entry.minQuestLevel then
+                                            entry.minQuestLevel = qLevel
+                                        end
+                                        entry.quests[#entry.quests + 1] = {
+                                            id = qid,
+                                            name = qName,
+                                            level = (qLevel > 0) and qLevel or nil,
+                                        }
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local result = {}
+    for _, entry in pairs(byItem) do
+        if entry.minQuestLevel == 999 then
+            entry.minQuestLevel = nil
+        end
+        table.sort(entry.quests, function(a, b)
+            local la, lb = a.level or 999, b.level or 999
+            if la ~= lb then return la < lb end
+            return a.name < b.name
+        end)
+        result[#result + 1] = entry
+    end
+
+    table.sort(result, function(a, b)
+        if a.source ~= b.source then
+            return a.source == "Vendor"
+        end
+        local la, lb = a.minQuestLevel or 999, b.minQuestLevel or 999
+        if la ~= lb then
+            return la < lb
+        end
+        return a.name < b.name
+    end)
+
+    return result
 end
 
 ns.OnInit(function()
