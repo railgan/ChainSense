@@ -2544,6 +2544,7 @@ function ns.GetZoneQuestXP(uiMapID, overridePlayerLevel)
         totalCount = 0,
         totalXP = 0,
         unknownXpCount = 0,
+        quests = {},
     }
 
     -- Detect if this map is an overworld zone (has at least one non-dungeon, non-raid area)
@@ -2598,6 +2599,14 @@ function ns.GetZoneQuestXP(uiMapID, overridePlayerLevel)
                                                 summary.activeCount = summary.activeCount + 1
                                                 summary.activeXP = summary.activeXP + earnedXP
                                             end
+                                            summary.quests[#summary.quests + 1] = {
+                                                id = qid,
+                                                name = ns.GetSafeQuestTitle(qid) or ("Quest #" .. tostring(qid)),
+                                                level = effLevel,
+                                                reqLevel = (reqLevel > 0) and reqLevel or nil,
+                                                tier = tier,
+                                                xp = earnedXP,
+                                            }
                                             local excl = QField(qid, "exclusiveTo")
                                             if type(excl) == "table" then
                                                 for e = 1, #excl do
@@ -2619,6 +2628,14 @@ function ns.GetZoneQuestXP(uiMapID, overridePlayerLevel)
             end
         end
     end
+
+    local tierOrder = { green = 1, yellow = 2, orange = 3, red = 4, grey = 5 }
+    table.sort(summary.quests, function(a, b)
+        local ta, tb = tierOrder[a.tier] or 9, tierOrder[b.tier] or 9
+        if ta ~= tb then return ta < tb end
+        if a.level ~= b.level then return a.level < b.level end
+        return a.name < b.name
+    end)
 
     zoneXpCache[cacheKey] = summary
     return summary

@@ -3,11 +3,14 @@ local _, ns = ...
 local mapButton = nil
 local xpBadge = nil
 local prepFrame = nil
+local questsFrame = nil
 local rowButtons = {}
+local questRowButtons = {}
 local currentMapID = nil
 local currentItems = {}
 local currentXP = nil
-local activeFilter = "ALL" -- "ALL" | "MYLV" | "Vendor" | "AH"
+local activeFilter = "ALL"      -- "ALL" | "MYLV" | "Vendor" | "AH"
+local activeQuestTier = "ALL"   -- "ALL" | "green" | "yellow" | "orange" | "red" | "grey"
 
 local READY_CHECK_ICON = "|TInterface\\RaidFrame\\ReadyCheck-Ready:11:11|t"
 
@@ -131,6 +134,8 @@ local function PopulateZoneXPTooltip(tooltip, xpData, zoneName)
     end
 
     tooltip:AddLine(ns.Colorize("Excludes completed, repeatable, and unavailable quests.", "Muted"), 1, 1, 1, true)
+    tooltip:AddLine(" ")
+    tooltip:AddLine("Click to view full list of quests", 0.55, 0.80, 1.00)
 end
 
 local function CreateResilientScrollFrame(name, parent)
@@ -569,7 +574,7 @@ local function GetOrCreatePrepFrame()
         closeBtn:SetScript("OnClick", function() f:Hide() end)
     end
 
-    local xpStrip = CreateFrame("Frame", nil, f)
+    local xpStrip = CreateFrame("Button", nil, f)
     xpStrip:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
     xpStrip:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -2)
     xpStrip:SetHeight(14)
@@ -579,6 +584,11 @@ local function GetOrCreatePrepFrame()
     xpLine:SetJustifyH("LEFT")
     xpLine:SetWordWrap(false)
     f.xpLine = xpLine
+    xpStrip:SetScript("OnClick", function()
+        if ns.ToggleZoneQuestsFrame then
+            ns.ToggleZoneQuestsFrame()
+        end
+    end)
     xpStrip:SetScript("OnEnter", function(self)
         if currentXP and GameTooltip and not GameTooltip:IsForbidden() then
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -729,6 +739,349 @@ local function GetOrCreateMapButton()
     return b
 end
 
+--------------------------------------------------------------------------------
+-- Zone Quests Popup (Click XP pill to see every quest counted for the zone)
+--------------------------------------------------------------------------------
+local TIER_COLOR_KEY = {
+    green  = "Final",
+    yellow = "Story",
+    orange = "Raid",
+    red    = "Elite",
+    grey   = "Standalone",
+}
+
+local function IsQuestInPlayerLog(qid)
+    if C_QuestLog and C_QuestLog.IsOnQuest then
+        local ok, onQuest = pcall(C_QuestLog.IsOnQuest, qid)
+        if ok and not ns.IsSecret(onQuest) and onQuest then
+            return true
+        end
+    end
+    return false
+end
+
+local function GetFilteredZoneQuests()
+    local list = currentXP and currentXP.quests or {}
+    if activeQuestTier == "ALL" then
+        return list
+    end
+    local out = {}
+    for i = 1, #list do
+        if list[i].tier == activeQuestTier then
+            out[#out + 1] = list[i]
+        end
+    end
+    return out
+end
+
+local function RenderQuestList()
+    if not questsFrame or not questsFrame:IsShown() then
+        return
+    end
+
+    local zoneName = GetMapDisplayName(currentMapID)
+    local filtered = GetFilteredZoneQuests()
+    local playerTag = GetPlayerHeaderTag()
+    local playerSuffix = playerTag and ("  •  " .. playerTag) or ""
+
+    questsFrame.header:SetText(("|cffffd100%s|r  %s"):format(
+        zoneName,
+        ns.Colorize(("(%d %s%s)"):format(#filtered, #filtered == 1 and "quest" or "quests", playerSuffix), "Muted")
+    ))
+
+    local sumXP = 0
+    for i = 1, #filtered do
+        sumXP = sumXP + (filtered[i].xp or 0)
+    end
+    local pctText = ""
+    if currentXP and not currentXP.isMaxLevel and sumXP > 0 and UnitXPMax then
+        local maxXP = UnitXPMax("player")
+        if not ns.IsSecret(maxXP) and type(maxXP) == "number" and maxXP > 0 then
+            local pct = math.floor((sumXP / maxXP) * 100 + 0.5)
+            pctText = ("  •  %d%% of Lv %d"):format(pct, currentXP.playerLevel or 0)
+        end
+    end
+    questsFrame.sub:SetText(ns.Colorize(("Total: %s XP%s  •  Click chain quest to inspect"):format(
+        FormatExactXP(sumXP), pctText
+    ), "Muted"))
+
+    for key, btn in pairs(questsFrame.filterButtons) do
+        local count = 0
+        if key == "ALL" then
+            count = currentXP and currentXP.quests and #currentXP.quests or 0
+        elseif currentXP and currentXP[key] then
+            count = currentXP[key].count or 0
+        end
+        local text = ("%s(%d)"):format(btn.shortLabel, count)
+        if key == activeQuestTier then
+            btn.label:SetText(ns.Colorize("[" .. text .. "]", btn.colorKey or "Story"))
+        else
+            btn.label:SetText(ns.Colorize(text, "Muted"))
+        end
+    end
+
+    local rowHeight = 20
+    for i = 1, #filtered do
+        local q = filtered[i]
+        local btn = questRowButtons[i]
+        if not btn then
+            btn = CreateFrame("Button", nil, questsFrame.listChild)
+            btn:SetHeight(rowHeight)
+            btn:SetWidth(385)
+            if btn.SetHighlightTexture then
+                btn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+            end
+
+            local rightLbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            rightLbl:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
+            rightLbl:SetJustifyH("RIGHT")
+            btn.rightLbl = rightLbl
+
+            local leftLbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            leftLbl:SetPoint("LEFT", btn, "LEFT", 4, 0)
+            leftLbl:SetPoint("RIGHT", rightLbl, "LEFT", -8, 0)
+            leftLbl:SetJustifyH("LEFT")
+            leftLbl:SetWordWrap(false)
+            btn.leftLbl = leftLbl
+
+            btn:SetScript("OnEnter", function(self)
+                local qe = self.questEntry
+                if not qe or not GameTooltip or GameTooltip:IsForbidden() then
+                    return
+                end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                local colorKey = TIER_COLOR_KEY[qe.tier] or "Story"
+                GameTooltip:AddLine(ns.Colorize(qe.name, colorKey) .. " " .. ns.Colorize("#" .. tostring(qe.id), "Muted"), 1, 1, 1, true)
+
+                local metaParts = {}
+                if qe.level then metaParts[#metaParts + 1] = "Lv " .. qe.level end
+                if qe.reqLevel and qe.reqLevel ~= qe.level then
+                    metaParts[#metaParts + 1] = "Req " .. qe.reqLevel
+                end
+                metaParts[#metaParts + 1] = FormatExactXP(qe.xp) .. " XP"
+                if IsQuestInPlayerLog(qe.id) then
+                    metaParts[#metaParts + 1] = ns.Colorize("In Quest Log", "Breadcrumb")
+                end
+                GameTooltip:AddLine(ns.Colorize(table.concat(metaParts, "  •  "), "Muted"), 1, 1, 1, false)
+
+                local d = ns.GetQuestStepDetails and ns.GetQuestStepDetails(qe.id)
+                if d then
+                    if d.starterName or d.finisherName then
+                        GameTooltip:AddLine(" ")
+                        if d.starterName then
+                            GameTooltip:AddLine(ns.Colorize("Start: ", "Muted") .. "|cffffffff" .. d.starterName .. "|r", 1, 1, 1, true)
+                        end
+                        if d.finisherName then
+                            GameTooltip:AddLine(ns.Colorize("Turn-in: ", "Muted") .. "|cffffffff" .. d.finisherName .. "|r", 1, 1, 1, true)
+                        end
+                    end
+                    if d.objectives and #d.objectives > 0 then
+                        GameTooltip:AddLine(" ")
+                        for o = 1, math.min(3, #d.objectives) do
+                            GameTooltip:AddLine("  " .. d.objectives[o], 0.9, 0.9, 0.9, true)
+                        end
+                    end
+                end
+
+                local info = ns.GetChainInfo and ns.GetChainInfo(qe.id)
+                if info and info.isChain and info.steps and #info.steps > 1 then
+                    GameTooltip:AddLine(" ")
+                    local line1 = ns.FormatDetailSummary and ns.FormatDetailSummary(info)
+                    if line1 then
+                        GameTooltip:AddLine(line1, 1, 1, 1, true)
+                    end
+                    if ns.AddChainStepsToTooltip then
+                        ns.AddChainStepsToTooltip(GameTooltip, info, "  ")
+                    end
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("Click to open Chain Inspector", 0.55, 0.80, 1.00)
+                end
+
+                GameTooltip:Show()
+            end)
+
+            btn:SetScript("OnLeave", function()
+                if GameTooltip then GameTooltip:Hide() end
+            end)
+
+            btn:SetScript("OnClick", function(self)
+                local qe = self.questEntry
+                if not qe then return end
+                local info = ns.GetChainInfo and ns.GetChainInfo(qe.id)
+                if info and info.isChain and info.steps and #info.steps > 1 and ns.OpenChainViewer then
+                    if GameTooltip then GameTooltip:Hide() end
+                    ns.OpenChainViewer(info, questsFrame, true)
+                end
+            end)
+
+            questRowButtons[i] = btn
+        end
+
+        btn.questEntry = q
+        btn:ClearAllPoints()
+        btn:SetPoint("TOPLEFT", questsFrame.listChild, "TOPLEFT", 0, -((i - 1) * rowHeight))
+
+        local colorKey = TIER_COLOR_KEY[q.tier] or "Story"
+        local lvlPrefix = ns.Colorize(("[%d] "):format(q.level or 0), colorKey)
+        local inLogTag = IsQuestInPlayerLog(q.id) and (" " .. ns.Colorize("[In Log]", "Breadcrumb")) or ""
+        local info = ns.GetChainInfo and ns.GetChainInfo(q.id)
+        local chainTag = info and ns.FormatLogTag and ns.FormatLogTag(info)
+        local chainSuffix = chainTag and (" " .. chainTag) or ""
+
+        btn.leftLbl:SetText(lvlPrefix .. ns.Colorize(q.name, colorKey) .. inLogTag)
+        btn.rightLbl:SetText(ns.Colorize(FormatExactXP(q.xp) .. " XP", "Muted") .. chainSuffix)
+        btn:Show()
+    end
+
+    for i = #filtered + 1, #questRowButtons do
+        questRowButtons[i].questEntry = nil
+        questRowButtons[i]:Hide()
+    end
+
+    if #filtered == 0 then
+        questsFrame.emptyText:Show()
+    else
+        questsFrame.emptyText:Hide()
+    end
+
+    questsFrame.listChild:SetHeight(math.max(250, #filtered * rowHeight + 4))
+    if questsFrame.scrollFrame and questsFrame.scrollFrame.SetVerticalScroll then
+        questsFrame.scrollFrame:SetVerticalScroll(0)
+    end
+end
+
+local function GetOrCreateQuestsFrame()
+    if questsFrame then
+        return questsFrame
+    end
+
+    local f = CreateFrame("Frame", "ChainSenseZoneQuestsFrame", UIParent, "BackdropTemplate")
+    f:SetSize(430, 380)
+    f:SetPoint("CENTER", UIParent, "CENTER", 220, 40)
+    f:SetFrameStrata("DIALOG")
+    f:SetFrameLevel(216)
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        self.userMoved = true
+    end)
+
+    if f.SetBackdrop then
+        f:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 14,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        f:SetBackdropColor(0.05, 0.05, 0.08, 0.96)
+        f:SetBackdropBorderColor(0.75, 0.64, 0.28, 0.95)
+    end
+
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "ChainSenseZoneQuestsFrame")
+    end
+
+    local header = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    header:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+    header:SetPoint("TOPRIGHT", f, "TOPRIGHT", -32, -10)
+    header:SetJustifyH("LEFT")
+    header:SetWordWrap(false)
+    f.header = header
+
+    local closeBtn = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    if closeBtn then
+        closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -2)
+        closeBtn:SetScript("OnClick", function() f:Hide() end)
+    end
+
+    local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sub:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+    sub:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -2)
+    sub:SetJustifyH("LEFT")
+    sub:SetWordWrap(false)
+    f.sub = sub
+
+    f.filterButtons = {}
+    local tierFilters = {
+        { key = "ALL",    short = "All",  colorKey = "Story",      x = 12,  w = 56 },
+        { key = "green",  short = "G",    colorKey = "Final",      x = 72,  w = 48 },
+        { key = "yellow", short = "Y",    colorKey = "Story",      x = 124, w = 48 },
+        { key = "orange", short = "O",    colorKey = "Raid",       x = 176, w = 48 },
+        { key = "red",    short = "R",    colorKey = "Elite",      x = 228, w = 48 },
+        { key = "grey",   short = "Grey", colorKey = "Standalone", x = 280, w = 64 },
+    }
+    for _, cfg in ipairs(tierFilters) do
+        local b = CreateFrame("Button", nil, f)
+        b:SetSize(cfg.w, 16)
+        b:SetPoint("TOPLEFT", f, "TOPLEFT", cfg.x, -44)
+        local lbl = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("LEFT", b, "LEFT", 0, 0)
+        lbl:SetJustifyH("LEFT")
+        b.label = lbl
+        b.shortLabel = cfg.short
+        b.colorKey = cfg.colorKey
+        b:SetScript("OnClick", function()
+            activeQuestTier = cfg.key
+            RenderQuestList()
+        end)
+        f.filterButtons[cfg.key] = b
+    end
+
+    local scrollFrame = CreateResilientScrollFrame("ChainSenseZoneQuestsScroll", f)
+    scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -66)
+    scrollFrame:SetPoint("TOPRIGHT", f, "TOPRIGHT", -28, -66)
+    scrollFrame:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 12)
+    f.scrollFrame = scrollFrame
+
+    local listChild = CreateFrame("Frame", nil, scrollFrame)
+    listChild:SetWidth(385)
+    listChild:SetHeight(250)
+    if scrollFrame.SetScrollChild then
+        scrollFrame:SetScrollChild(listChild)
+    end
+    f.listChild = listChild
+
+    local emptyText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    emptyText:SetPoint("CENTER", scrollFrame, "CENTER", 0, 0)
+    emptyText:SetText(ns.Colorize("No quests in this difficulty tier.", "Muted"))
+    emptyText:Hide()
+    f.emptyText = emptyText
+
+    f:Hide()
+    questsFrame = f
+    return f
+end
+
+local function PositionQuestsFrame(f)
+    if f.userMoved then return end
+    f:ClearAllPoints()
+    if WorldMapFrame and WorldMapFrame:IsShown() then
+        f:SetPoint("TOPLEFT", WorldMapFrame, "TOPRIGHT", 6, -40)
+    else
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+    end
+end
+
+local function ToggleQuestsFrame()
+    local f = GetOrCreateQuestsFrame()
+    if f:IsShown() then
+        f:Hide()
+        return
+    end
+    PositionQuestsFrame(f)
+    f:Show()
+    if f.Raise then f:Raise() end
+    RenderQuestList()
+end
+
+ns.ToggleZoneQuestsFrame = ToggleQuestsFrame
+
 local function GetOrCreateXPBadge()
     if xpBadge or not WorldMapFrame then
         return xpBadge
@@ -759,8 +1112,9 @@ local function GetOrCreateXPBadge()
     b.label = lbl
 
     b:SetScript("OnClick", function()
-        if #currentItems > 0 then
-            TogglePrepFrame()
+        if currentXP and currentXP.quests and #currentXP.quests > 0 then
+            if GameTooltip then GameTooltip:Hide() end
+            ToggleQuestsFrame()
         end
     end)
 
@@ -798,13 +1152,13 @@ local function RefreshZonePrepUI()
         if btn then btn:Hide() end
         if xpBtn then xpBtn:Hide() end
         if not ns.GetDB().zonePrep then
-            if prepFrame then
-                prepFrame:Hide()
-            end
-        elseif prepFrame and prepFrame:IsShown() and currentMapID then
+            if prepFrame then prepFrame:Hide() end
+            if questsFrame then questsFrame:Hide() end
+        elseif currentMapID and ((prepFrame and prepFrame:IsShown()) or (questsFrame and questsFrame:IsShown())) then
             currentItems = (ns.GetZonePrepItems and ns.GetZonePrepItems(currentMapID)) or {}
             currentXP = (ns.GetZoneQuestXP and ns.GetZoneQuestXP(currentMapID)) or nil
-            RenderPrepList()
+            if prepFrame and prepFrame:IsShown() then RenderPrepList() end
+            if questsFrame and questsFrame:IsShown() then RenderQuestList() end
         end
         return
     end
@@ -856,6 +1210,9 @@ local function RefreshZonePrepUI()
     if prepFrame and prepFrame:IsShown() then
         RenderPrepList()
     end
+    if questsFrame and questsFrame:IsShown() then
+        RenderQuestList()
+    end
 end
 
 ns.RefreshZonePrepUI = RefreshZonePrepUI
@@ -887,6 +1244,8 @@ ns.OnInit(function()
     ev:RegisterEvent("BAG_UPDATE_DELAYED")
     ev:RegisterEvent("QUEST_TURNED_IN")
     ev:RegisterEvent("PLAYER_LEVEL_UP")
+    ev:RegisterEvent("QUEST_ACCEPTED")
+    ev:RegisterEvent("QUEST_REMOVED")
     ev:SetScript("OnEvent", function(_, event)
         if event == "QUEST_TURNED_IN" or event == "PLAYER_LEVEL_UP" then
             if ns.InvalidateZonePrepCache then
@@ -894,10 +1253,15 @@ ns.OnInit(function()
             end
             if WorldMapFrame and WorldMapFrame:IsShown() then
                 RefreshZonePrepUI()
-            elseif prepFrame and prepFrame:IsShown() and currentMapID then
+            elseif currentMapID and ((prepFrame and prepFrame:IsShown()) or (questsFrame and questsFrame:IsShown())) then
                 currentItems = (ns.GetZonePrepItems and ns.GetZonePrepItems(currentMapID)) or {}
                 currentXP = (ns.GetZoneQuestXP and ns.GetZoneQuestXP(currentMapID)) or nil
-                RenderPrepList()
+                if prepFrame and prepFrame:IsShown() then RenderPrepList() end
+                if questsFrame and questsFrame:IsShown() then RenderQuestList() end
+            end
+        elseif event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" then
+            if questsFrame and questsFrame:IsShown() then
+                RenderQuestList()
             end
         elseif event == "BAG_UPDATE_DELAYED" then
             -- Only refresh bag/bank counts in place without recomputing zone quests
