@@ -1645,6 +1645,90 @@ function ns.IsZonePrepReady()
     return reverseIndexReady and (providerType ~= "Blizzard")
 end
 
+local WORD_NUMBERS = {
+    one = 1, a = 1, an = 1,
+    two = 2, three = 3, four = 4, five = 5,
+    six = 6, seven = 7, eight = 8, nine = 9, ten = 10,
+    twelve = 12, fifteen = 15, twenty = 20,
+}
+
+local function EscapePattern(s)
+    return (s:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+end
+
+-- Determine how many of itemID are needed for qid:
+-- 1) Exact numRequired from C_QuestLog.GetQuestObjectives if quest is in player's log
+-- 2) Parse "<N> <itemName>" / "a <itemName>" / "two <itemName>" from QuestieDB objectivesText
+local function ExtractItemCountForQuest(qid, itemID, itemName)
+    local lowerName = itemName and itemName:lower() or ""
+
+    -- 1. Live quest log objective check (exact when quest is active)
+    if C_QuestLog and C_QuestLog.GetQuestObjectives then
+        local objs = C_QuestLog.GetQuestObjectives(qid)
+        if type(objs) == "table" and not ns.IsSecretTable(objs) then
+            for i = 1, #objs do
+                local o = objs[i]
+                if type(o) == "table" and not ns.IsSecretTable(o) then
+                    local text = o.text
+                    local req = o.numRequired
+                    if not ns.IsSecret(text) and type(text) == "string"
+                        and not ns.IsSecret(req) and type(req) == "number" and req > 0
+                        and lowerName ~= "" and text:lower():find(lowerName, 1, true) then
+                        return req
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. Parse QuestieDB objectivesText
+    if lowerName == "" then
+        return nil
+    end
+    local objLines = QField(qid, "objectivesText")
+    if type(objLines) ~= "table" then
+        return nil
+    end
+
+    -- Build a stem (strip trailing 's'/'es' for plural matching like "Healing Potions" vs "Healing Potion")
+    local stem = lowerName:gsub("s$", "")
+    local patExact = EscapePattern(lowerName)
+    local patStem = EscapePattern(stem)
+
+    for i = 1, #objLines do
+        local line = objLines[i]
+        if type(line) == "string" and line ~= "" then
+            local low = line:lower()
+            -- Try numeric count directly before item name/stem: e.g. "5 healing potions", "10x silk cloth"
+            local num = low:match("(%d+)%s*x?%s+" .. patExact)
+                or (stem ~= "" and low:match("(%d+)%s*x?%s+" .. patStem))
+            if num then
+                local n = tonumber(num)
+                if n and n > 0 then
+                    return n
+                end
+            end
+            -- Try "Item Name: 0/5" or "Item Name (5)"
+            num = low:match(patExact .. "[^%d]-/(%d+)")
+                or low:match(patExact .. "%s*%((%d+)%)")
+            if num then
+                local n = tonumber(num)
+                if n and n > 0 then
+                    return n
+                end
+            end
+            -- Try word-number or article ("a frost oil", "an elixir", "two lesser invisibility potions")
+            local word = low:match("%f[%a](%a+)%s+" .. patExact)
+                or (stem ~= "" and low:match("%f[%a](%a+)%s+" .. patStem))
+            if word and WORD_NUMBERS[word] then
+                return WORD_NUMBERS[word]
+            end
+        end
+    end
+
+    return nil
+end
+
 -- Returns sorted list of buyable quest items for uncompleted leveling quests in uiMapID
 function ns.GetZonePrepItems(uiMapID)
     if not uiMapID or type(uiMapID) ~= "number" or uiMapID <= 0 or providerType == "Blizzard" then
@@ -1707,6 +1791,7 @@ function ns.GetZonePrepItems(uiMapID)
 
                             if candidateItems then
                                 local qLevel = QField(qid, "questLevel") or 0
+                                local qReqLevel = QField(qid, "requiredLevel") or 0
                                 local qName = ns.GetSafeQuestTitle(qid) or ("Quest #" .. tostring(qid))
                                 for itemID in pairs(candidateItems) do
                                     local entry = byItem[itemID]
@@ -1719,19 +1804,37 @@ function ns.GetZonePrepItems(uiMapID)
                                                 source = source,
                                                 vendorName = vendorName,
                                                 minQuestLevel = (qLevel > 0) and qLevel or 999,
+                                                maxQuestLevel = (qLevel > 0) and qLevel or 0,
+                                                minReqLevel = (qReqLevel > 0) and qReqLevel or 999,
+                                                totalCount = 0,
+                                                countKnown = false,
+                                                countExact = true,
                                                 quests = {},
                                             }
                                             byItem[itemID] = entry
                                         end
                                     end
                                     if entry then
-                                        if qLevel > 0 and qLevel < entry.minQuestLevel then
-                                            entry.minQuestLevel = qLevel
+                                        if qLevel > 0 then
+                                            if qLevel < entry.minQuestLevel then entry.minQuestLevel = qLevel end
+                                            if qLevel > entry.maxQuestLevel then entry.maxQuestLevel = qLevel end
+                                        end
+                                        if qReqLevel > 0 and qReqLevel < entry.minReqLevel then
+                                            entry.minReqLevel = qReqLevel
+                                        end
+                                        local qty = ExtractItemCountForQuest(qid, itemID, entry.name)
+                                        if qty then
+                                            entry.totalCount = entry.totalCount + qty
+                                            entry.countKnown = true
+                                        else
+                                            entry.countExact = false
                                         end
                                         entry.quests[#entry.quests + 1] = {
                                             id = qid,
                                             name = qName,
                                             level = (qLevel > 0) and qLevel or nil,
+                                            reqLevel = (qReqLevel > 0) and qReqLevel or nil,
+                                            count = qty,
                                         }
                                     end
                                 end
@@ -1745,8 +1848,11 @@ function ns.GetZonePrepItems(uiMapID)
 
     local result = {}
     for _, entry in pairs(byItem) do
-        if entry.minQuestLevel == 999 then
-            entry.minQuestLevel = nil
+        if entry.minQuestLevel == 999 then entry.minQuestLevel = nil end
+        if entry.maxQuestLevel == 0 then entry.maxQuestLevel = nil end
+        if entry.minReqLevel == 999 then entry.minReqLevel = nil end
+        if not entry.countKnown then
+            entry.totalCount = nil
         end
         table.sort(entry.quests, function(a, b)
             local la, lb = a.level or 999, b.level or 999
@@ -1757,12 +1863,12 @@ function ns.GetZonePrepItems(uiMapID)
     end
 
     table.sort(result, function(a, b)
-        if a.source ~= b.source then
-            return a.source == "Vendor"
-        end
         local la, lb = a.minQuestLevel or 999, b.minQuestLevel or 999
         if la ~= lb then
             return la < lb
+        end
+        if a.source ~= b.source then
+            return a.source == "Vendor"
         end
         return a.name < b.name
     end)

@@ -5,7 +5,9 @@ local prepFrame = nil
 local rowButtons = {}
 local currentMapID = nil
 local currentItems = {}
-local activeFilter = "ALL" -- "ALL" | "Vendor" | "AH"
+local activeFilter = "ALL" -- "ALL" | "MYLV" | "Vendor" | "AH"
+
+local READY_CHECK_ICON = "|TInterface\\RaidFrame\\ReadyCheck-Ready:11:11|t"
 
 local function CreateResilientScrollFrame(name, parent)
     local templates = { "UIPanelScrollFrameTemplate", "ScrollFrameTemplate", nil }
@@ -28,7 +30,7 @@ local function CreateResilientScrollFrame(name, parent)
             return
         end
         local cur = self:GetVerticalScroll() or 0
-        local maxScroll = (self.GetVerticalScrollRange and self:GetVerticalScrollRange()) or 0
+        local maxScroll = (self.GetVerticalScrollRange and self.GetVerticalScrollRange()) or 0
         if maxScroll < 0 then maxScroll = 0 end
         local nextVal = math.max(0, math.min(maxScroll, cur - (delta * 24)))
         self:SetVerticalScroll(nextVal)
@@ -44,6 +46,26 @@ local function GetMapDisplayName(uiMapID)
         end
     end
     return "Zone"
+end
+
+local function GetPlayerLevel()
+    local lvl = UnitLevel and UnitLevel("player")
+    if not ns.IsSecret(lvl) and type(lvl) == "number" and lvl > 0 then
+        return lvl
+    end
+    return nil
+end
+
+local function GetPlayerHeaderTag()
+    local lvl = GetPlayerLevel()
+    local className = UnitClass and select(1, UnitClass("player"))
+    if ns.IsSecret(className) then className = nil end
+    if lvl and className and className ~= "" then
+        return ("Lv %d %s"):format(lvl, className)
+    elseif lvl then
+        return ("Lv %d"):format(lvl)
+    end
+    return nil
 end
 
 local function GetOwnedCount(itemID)
@@ -92,14 +114,90 @@ local function GetItemDisplayInfo(itemID, fallbackName)
     return fallbackName, icon or 134400, qualityColor, link
 end
 
+-- Color quest level relative to player level (classic difficulty palette)
+local function FormatQuestLevelBadge(entry, playerLevel)
+    local minL = entry.minQuestLevel
+    local maxL = entry.maxQuestLevel
+    if not minL then
+        return ""
+    end
+
+    local text = (maxL and maxL ~= minL)
+        and ("Lv %d-%d"):format(minL, maxL)
+        or ("Lv %d"):format(minL)
+
+    if not playerLevel then
+        return ns.Colorize(text, "Muted")
+    end
+
+    -- Red if minimum required level is above player's current level or quest is 5+ levels higher
+    if (entry.minReqLevel and entry.minReqLevel > playerLevel) or (minL >= playerLevel + 5) then
+        return ns.Colorize(text, "Elite")
+    elseif minL >= playerLevel + 3 then
+        return ns.Colorize(text, "Raid")      -- orange
+    elseif minL >= playerLevel - 2 then
+        return ns.Colorize(text, "Story")     -- yellow
+    elseif (maxL or minL) >= playerLevel - 7 then
+        return ns.Colorize(text, "Final")     -- green
+    else
+        return ns.Colorize(text, "Standalone") -- grey (trivial)
+    end
+end
+
+local function FormatCountPrefix(entry)
+    if not entry.totalCount or entry.totalCount <= 0 then
+        return ""
+    end
+    local suffix = entry.countExact and "x " or "+x "
+    return ns.Colorize(tostring(entry.totalCount) .. suffix, "Story")
+end
+
+local function FormatOwnedBadge(entry, owned)
+    local need = entry.totalCount
+    if need and need > 0 then
+        if owned >= need then
+            return READY_CHECK_ICON .. " " .. ns.Colorize(("%d/%d"):format(owned, need), "Final")
+        elseif owned > 0 then
+            return ns.Colorize(("%d/%d"):format(owned, need), "Short")
+        end
+        return ""
+    elseif owned > 0 then
+        return ns.Colorize(("Have %d"):format(owned), "Final")
+    end
+    return ""
+end
+
+local function IsItemRelevantForLevel(entry, playerLevel)
+    if not playerLevel then
+        return true
+    end
+    if entry.minReqLevel and entry.minReqLevel > (playerLevel + 2) then
+        return false
+    end
+    local topLevel = entry.maxQuestLevel or entry.minQuestLevel
+    if topLevel and topLevel < (playerLevel - 8) then
+        return false
+    end
+    if entry.minQuestLevel and entry.minQuestLevel > (playerLevel + 6) then
+        return false
+    end
+    return true
+end
+
 local function GetFilteredItems()
     if activeFilter == "ALL" then
         return currentItems
     end
+    local playerLevel = GetPlayerLevel()
     local out = {}
     for i = 1, #currentItems do
-        if currentItems[i].source == activeFilter then
-            out[#out + 1] = currentItems[i]
+        local item = currentItems[i]
+        if activeFilter == "MYLV" then
+            if IsItemRelevantForLevel(item, playerLevel) then
+                out[#out + 1] = item
+            end
+        elseif item.source == activeFilter then
+            out[#out + 1] = item
         end
     end
     return out
@@ -112,9 +210,13 @@ local function RenderPrepList()
 
     local zoneName = GetMapDisplayName(currentMapID)
     local filtered = GetFilteredItems()
+    local playerLevel = GetPlayerLevel()
+    local playerTag = GetPlayerHeaderTag()
+    local playerSuffix = playerTag and ("  •  " .. playerTag) or ""
+
     prepFrame.header:SetText(("|cffffd100%s|r  %s"):format(
         zoneName,
-        ns.Colorize(("(%d buyable)"):format(#filtered), "Muted")
+        ns.Colorize(("(%d items%s)"):format(#filtered, playerSuffix), "Muted")
     ))
 
     -- Update filter button styles
@@ -133,7 +235,7 @@ local function RenderPrepList()
         if not btn then
             btn = CreateFrame("Button", nil, prepFrame.listChild)
             btn:SetHeight(rowHeight)
-            btn:SetWidth(315)
+            btn:SetWidth(385)
             if btn.SetHighlightTexture then
                 btn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
             end
@@ -152,7 +254,7 @@ local function RenderPrepList()
 
             local leftLbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             leftLbl:SetPoint("LEFT", btn, "LEFT", 24, 0)
-            leftLbl:SetPoint("RIGHT", rightLbl, "LEFT", -6, 0)
+            leftLbl:SetPoint("RIGHT", rightLbl, "LEFT", -8, 0)
             leftLbl:SetJustifyH("LEFT")
             leftLbl:SetWordWrap(false)
             btn.leftLbl = leftLbl
@@ -176,19 +278,36 @@ local function RenderPrepList()
                     GameTooltip:AddLine(ns.Colorize("Source: Auction House / Crafted", "Story"), 1, 1, 1, true)
                 end
                 local owned = GetOwnedCount(item.itemID)
-                if owned > 0 then
+                if item.totalCount and item.totalCount > 0 then
+                    local needStr = tostring(item.totalCount) .. (item.countExact and "" or "+")
+                    local colorKey = (owned >= item.totalCount) and "Final" or "Short"
+                    GameTooltip:AddLine(ns.Colorize(("Need: %s  •  In bags/bank: %d"):format(needStr, owned), colorKey), 1, 1, 1, false)
+                elseif owned > 0 then
                     GameTooltip:AddLine(ns.Colorize(("In bags/bank: %d"):format(owned), "Final"), 1, 1, 1, false)
                 end
                 if item.quests and #item.quests > 0 then
+                    local pLvl = GetPlayerLevel()
                     GameTooltip:AddLine(" ")
                     GameTooltip:AddLine("Required for:", 0.30, 0.65, 1.00)
                     for q = 1, #item.quests do
                         local qEntry = item.quests[q]
-                        local lvl = qEntry.level and ns.Colorize((" (Lv %d)"):format(qEntry.level), "Muted") or ""
+                        local qtyStr = qEntry.count and (ns.Colorize(qEntry.count .. "x ", "Story")) or ""
+                        local lvlParts = {}
+                        if qEntry.level then
+                            lvlParts[#lvlParts + 1] = "Lv " .. qEntry.level
+                        end
+                        if qEntry.reqLevel and qEntry.reqLevel ~= qEntry.level then
+                            if pLvl and qEntry.reqLevel > pLvl then
+                                lvlParts[#lvlParts + 1] = ns.Colorize("Req " .. qEntry.reqLevel, "Elite")
+                            else
+                                lvlParts[#lvlParts + 1] = "Req " .. qEntry.reqLevel
+                            end
+                        end
+                        local lvl = (#lvlParts > 0) and ns.Colorize(" (" .. table.concat(lvlParts, ", ") .. ")", "Muted") or ""
                         local qInfo = ns.GetChainInfo and ns.GetChainInfo(qEntry.id)
                         local tag = qInfo and ns.FormatLogTag and ns.FormatLogTag(qInfo)
                         local tagStr = tag and (" " .. tag) or ""
-                        GameTooltip:AddLine("  " .. "|cffffffff" .. qEntry.name .. "|r" .. lvl .. tagStr, 1, 1, 1, false)
+                        GameTooltip:AddLine("  " .. qtyStr .. "|cffffffff" .. qEntry.name .. "|r" .. lvl .. tagStr, 1, 1, 1, false)
                     end
                 end
                 GameTooltip:AddLine(" ")
@@ -221,14 +340,21 @@ local function RenderPrepList()
             btn.iconTex:SetTexture(iconID)
         end
 
+        local qtyPrefix = FormatCountPrefix(entry)
+        local lvlBadge = FormatQuestLevelBadge(entry, playerLevel)
         local owned = GetOwnedCount(entry.itemID)
-        local ownText = (owned > 0) and (ns.Colorize(("Have %d  "):format(owned), "Final")) or ""
+        local ownBadge = FormatOwnedBadge(entry, owned)
         local srcTag = (entry.source == "Vendor")
             and ns.Colorize("[Vendor]", "Profession")
             or ns.Colorize("[AH]", "Story")
 
-        btn.leftLbl:SetText(qualityHex .. displayName .. "|r")
-        btn.rightLbl:SetText(ownText .. srcTag)
+        local rightParts = {}
+        if lvlBadge ~= "" then rightParts[#rightParts + 1] = lvlBadge end
+        if ownBadge ~= "" then rightParts[#rightParts + 1] = ownBadge end
+        rightParts[#rightParts + 1] = srcTag
+
+        btn.leftLbl:SetText(qtyPrefix .. qualityHex .. displayName .. "|r")
+        btn.rightLbl:SetText(table.concat(rightParts, "  "))
         btn:Show()
     end
 
@@ -243,7 +369,7 @@ local function RenderPrepList()
         prepFrame.emptyText:Hide()
     end
 
-    prepFrame.listChild:SetHeight(math.max(240, #filtered * rowHeight + 4))
+    prepFrame.listChild:SetHeight(math.max(250, #filtered * rowHeight + 4))
     if prepFrame.scrollFrame and prepFrame.scrollFrame.SetVerticalScroll then
         prepFrame.scrollFrame:SetVerticalScroll(0)
     end
@@ -255,7 +381,7 @@ local function GetOrCreatePrepFrame()
     end
 
     local f = CreateFrame("Frame", "ChainSenseZonePrepFrame", UIParent, "BackdropTemplate")
-    f:SetSize(360, 340)
+    f:SetSize(430, 360)
     f:SetPoint("CENTER", UIParent, "CENTER", -220, 40)
     f:SetFrameStrata("DIALOG")
     f:SetFrameLevel(215)
@@ -303,18 +429,19 @@ local function GetOrCreatePrepFrame()
     sub:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
     sub:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -2)
     sub:SetJustifyH("LEFT")
-    sub:SetText(ns.Colorize("Buy before going • Shift+Click item to link for AH", "Muted"))
+    sub:SetText(ns.Colorize("Buy before going • Sorted by quest level • Shift+Click to link for AH", "Muted"))
 
-    -- Filter buttons: All | Vendor | AH
+    -- Filter buttons: All | My Lv | Vendor | AH
     f.filterButtons = {}
     local filters = {
-        { key = "ALL",    text = "[All]",    x = 12 },
-        { key = "Vendor", text = "[Vendor]", x = 52 },
-        { key = "AH",     text = "[AH]",     x = 114 },
+        { key = "ALL",    text = "[All]",    x = 12,  w = 38 },
+        { key = "MYLV",   text = "[My Lv]",  x = 54,  w = 54 },
+        { key = "Vendor", text = "[Vendor]", x = 112, w = 60 },
+        { key = "AH",     text = "[AH]",     x = 176, w = 40 },
     }
     for _, cfg in ipairs(filters) do
         local b = CreateFrame("Button", nil, f)
-        b:SetSize(56, 16)
+        b:SetSize(cfg.w, 16)
         b:SetPoint("TOPLEFT", f, "TOPLEFT", cfg.x, -42)
         local lbl = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         lbl:SetPoint("LEFT", b, "LEFT", 0, 0)
@@ -335,8 +462,8 @@ local function GetOrCreatePrepFrame()
     f.scrollFrame = scrollFrame
 
     local listChild = CreateFrame("Frame", nil, scrollFrame)
-    listChild:SetWidth(315)
-    listChild:SetHeight(240)
+    listChild:SetWidth(385)
+    listChild:SetHeight(250)
     if scrollFrame.SetScrollChild then
         scrollFrame:SetScrollChild(listChild)
     end
