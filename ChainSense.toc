@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: ChainSense
+## Notes: Lightweight quest chain indicator for WoW: Forever — shows chain status, follow-ups, chain type, and a clickable Chain Inspector on enemy tooltips, target badge, quest pickup, and quest log.
+## Author: railgan
+## Version: @project-version@
+## Category-enUS: Quests & Leveling
+## SavedVariables: ChainSenseDB
+## OptionalDeps: QuestieDB, Questie
+# Uncomment and set your CurseForge Project ID once created:
+# ## X-Curse-Project-ID: YOUR_PROJECT_ID
+
+Core.lua
+ChainData.lua
+Tooltip.lua
+TargetBadge.lua
+QuestUI.lua
