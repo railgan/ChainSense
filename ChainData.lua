@@ -15,6 +15,7 @@ local reverseIndexTicker = nil
 local reverseIndexDelayPending = false
 local dungeonAreaSet = nil      -- [areaID] = true
 local chainCache = {}           -- [questID] = info
+local zonePrepCache = {}        -- [uiMapID] = sorted prep item list
 
 local CHUNK_SIZE = 300
 local MAX_DEPTH = 40
@@ -257,6 +258,7 @@ end
 
 function ns.InvalidateChainCache()
     WipeTable(chainCache)
+    WipeTable(zonePrepCache)
     reverseIndex = nil
     reverseIndexReady = false
     if reverseIndexTicker then
@@ -309,6 +311,25 @@ local function IsQuestForPlayer(questID)
         end
     end
     return true
+end
+
+local questieCorrectionsMod = nil
+local function IsHiddenByQuestie(qid)
+    if not questieCorrectionsMod and type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
+        local ok, qc = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieCorrections")
+        if ok and type(qc) == "table" then
+            questieCorrectionsMod = qc
+        end
+    end
+    local hidden = questieCorrectionsMod and questieCorrectionsMod.hiddenQuests
+    if type(hidden) == "table" and hidden[qid] then
+        return true
+    end
+    return false
+end
+
+function ns.InvalidateZonePrepCache()
+    WipeTable(zonePrepCache)
 end
 
 local function IsQuestCompleted(questID)
@@ -538,6 +559,7 @@ local function GetNextCandidates(questID)
     local function push(id)
         if id and id > 0 and id ~= questID and not seen[id]
             and QExists(id) and IsQuestForPlayer(id)
+            and not IsHiddenByQuestie(id)
             and not IsExcludedFollowUp(id, questID) then
             seen[id] = true
             out[#out + 1] = id
@@ -578,7 +600,7 @@ local function PickBestPredecessor(list, questID)
     local fallback = nil
     for i = 1, #list do
         local pid = list[i]
-        if pid and pid > 0 and pid ~= questID and QExists(pid) and IsQuestForPlayer(pid) then
+        if pid and pid > 0 and pid ~= questID and QExists(pid) and IsQuestForPlayer(pid) and not IsHiddenByQuestie(pid) then
             local breadTarget = QField(pid, "breadcrumbForQuestId") or 0
             if breadTarget <= 0 then
                 return pid
@@ -1617,10 +1639,14 @@ local function ClassifyBuyableItem(itemID)
     end
 
     local effectiveClass = liveClassID or itemClass
+    local npcDrops = ItemField(itemID, "npcDrops")
+    local objDrops = ItemField(itemID, "objectDrops")
+    local alsoDrops = (type(npcDrops) == "table" and #npcDrops > 0)
+        or (type(objDrops) == "table" and #objDrops > 0)
 
     if hasVendor then
         local vendorName = GetNpcName(vendors[1])
-        return "Vendor", itemName, vendorName
+        return "Vendor", itemName, vendorName, alsoDrops
     end
 
     -- Class 12 = Quest Item (almost always soulbound mob drops); exclude unless vendor-sold
@@ -1638,7 +1664,7 @@ local function ClassifyBuyableItem(itemID)
         return nil
     end
 
-    return "AH", itemName, nil
+    return "AH", itemName, nil, alsoDrops
 end
 
 function ns.IsZonePrepReady()
@@ -1731,21 +1757,6 @@ end
 
 local SPECIAL_EVENT_GATED = 2 -- QuestieDB specialFlags bit for holiday/event-gated quests
 
-local questieCorrectionsMod = nil
-local function IsHiddenByQuestie(qid)
-    if not questieCorrectionsMod and type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
-        local ok, qc = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieCorrections")
-        if ok and type(qc) == "table" then
-            questieCorrectionsMod = qc
-        end
-    end
-    local hidden = questieCorrectionsMod and questieCorrectionsMod.hiddenQuests
-    if type(hidden) == "table" and hidden[qid] then
-        return true
-    end
-    return false
-end
-
 local function HasAnyNpcSpawn(npcIds)
     if type(npcIds) ~= "table" or #npcIds == 0 then
         return false
@@ -1834,7 +1845,7 @@ local function IsQuestObtainableForPrep(qid)
     return true
 end
 
--- Returns sorted list of buyable quest items for uncompleted leveling quests in uiMapID
+-- Returns sorted list of buyable quest items for uncompleted leveling quests in uiMapID (cached per zone)
 function ns.GetZonePrepItems(uiMapID)
     if not uiMapID or type(uiMapID) ~= "number" or uiMapID <= 0 or providerType == "Blizzard" then
         return {}
@@ -1848,10 +1859,16 @@ function ns.GetZonePrepItems(uiMapID)
         end
     end
 
+    local cached = zonePrepCache[uiMapID]
+    if cached then
+        return cached
+    end
+
     EnsureUiMapIndex()
     local areas = uiMapToAreas and uiMapToAreas[uiMapID]
     if not areas or #areas == 0 or not zoneQuests then
-        return {}
+        zonePrepCache[uiMapID] = {}
+        return zonePrepCache[uiMapID]
     end
 
     local byItem = {}
@@ -1901,13 +1918,14 @@ function ns.GetZonePrepItems(uiMapID)
                                 for itemID in pairs(candidateItems) do
                                     local entry = byItem[itemID]
                                     if not entry then
-                                        local source, itemName, vendorName = ClassifyBuyableItem(itemID)
+                                        local source, itemName, vendorName, alsoDrops = ClassifyBuyableItem(itemID)
                                         if source then
                                             entry = {
                                                 itemID = itemID,
                                                 name = itemName,
                                                 source = source,
                                                 vendorName = vendorName,
+                                                alsoDrops = alsoDrops,
                                                 minQuestLevel = (qLevel > 0) and qLevel or 999,
                                                 maxQuestLevel = (qLevel > 0) and qLevel or 0,
                                                 minReqLevel = (qReqLevel > 0) and qReqLevel or 999,
@@ -1978,6 +1996,7 @@ function ns.GetZonePrepItems(uiMapID)
         return a.name < b.name
     end)
 
+    zonePrepCache[uiMapID] = result
     return result
 end
 

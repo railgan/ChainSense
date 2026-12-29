@@ -16,6 +16,7 @@ local DEFAULTS = {
     questLog = true,
     questDetail = true,
     zonePrep = true,
+    prepFilter = "ALL",
     showStandalone = true,
     badgePoint = nil, -- { point, relPoint, x, y } when manually moved
 }

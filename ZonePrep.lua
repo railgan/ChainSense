@@ -271,11 +271,12 @@ local function RenderPrepList()
                     GameTooltip:AddLine(item.name, 1, 1, 1)
                 end
                 GameTooltip:AddLine(" ")
+                local dropNote = item.alsoDrops and " (also drops from mobs)" or ""
                 if item.source == "Vendor" then
                     local soldBy = item.vendorName and (" (" .. item.vendorName .. ")") or ""
-                    GameTooltip:AddLine(ns.Colorize("Source: Vendor" .. soldBy, "Profession"), 1, 1, 1, true)
+                    GameTooltip:AddLine(ns.Colorize("Source: Vendor" .. soldBy .. dropNote, "Profession"), 1, 1, 1, true)
                 else
-                    GameTooltip:AddLine(ns.Colorize("Source: Auction House / Crafted", "Story"), 1, 1, 1, true)
+                    GameTooltip:AddLine(ns.Colorize("Source: Auction House / Crafted" .. dropNote, "Story"), 1, 1, 1, true)
                 end
                 local owned = GetOwnedCount(item.itemID)
                 if item.totalCount and item.totalCount > 0 then
@@ -450,6 +451,7 @@ local function GetOrCreatePrepFrame()
         b.baseText = cfg.text
         b:SetScript("OnClick", function()
             activeFilter = cfg.key
+            ns.GetDB().prepFilter = cfg.key
             RenderPrepList()
         end)
         f.filterButtons[cfg.key] = b
@@ -608,6 +610,11 @@ end
 ns.RefreshZonePrepUI = RefreshZonePrepUI
 
 ns.OnInit(function()
+    local savedFilter = ns.GetDB().prepFilter
+    if savedFilter == "ALL" or savedFilter == "MYLV" or savedFilter == "Vendor" or savedFilter == "AH" then
+        activeFilter = savedFilter
+    end
+
     if WorldMapFrame then
         if WorldMapFrame.SetMapID then
             hooksecurefunc(WorldMapFrame, "SetMapID", function()
@@ -627,12 +634,20 @@ ns.OnInit(function()
     local ev = CreateFrame("Frame")
     ev:RegisterEvent("BAG_UPDATE_DELAYED")
     ev:RegisterEvent("QUEST_TURNED_IN")
-    ev:SetScript("OnEvent", function()
-        if WorldMapFrame and WorldMapFrame:IsShown() then
-            RefreshZonePrepUI()
-        elseif prepFrame and prepFrame:IsShown() then
-            if currentMapID then
+    ev:SetScript("OnEvent", function(_, event)
+        if event == "QUEST_TURNED_IN" then
+            if ns.InvalidateZonePrepCache then
+                ns.InvalidateZonePrepCache()
+            end
+            if WorldMapFrame and WorldMapFrame:IsShown() then
+                RefreshZonePrepUI()
+            elseif prepFrame and prepFrame:IsShown() and currentMapID then
                 currentItems = (ns.GetZonePrepItems and ns.GetZonePrepItems(currentMapID)) or {}
+                RenderPrepList()
+            end
+        elseif event == "BAG_UPDATE_DELAYED" then
+            -- Only refresh bag/bank counts in place without recomputing zone quests
+            if prepFrame and prepFrame:IsShown() then
                 RenderPrepList()
             end
         end
