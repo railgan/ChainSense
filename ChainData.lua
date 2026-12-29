@@ -2146,6 +2146,29 @@ local function IsSodIncursionMission(qid, qName)
     return false
 end
 
+local function HasAnyItemSource(itemIds)
+    if type(itemIds) ~= "table" or #itemIds == 0 then
+        return false
+    end
+    if providerType ~= "QuestieDB" or not (libQDB and libQDB.Item) then
+        return true
+    end
+    for i = 1, #itemIds do
+        local iid = itemIds[i]
+        if type(iid) == "number" and iid > 0 then
+            local nd = ItemField(iid, "npcDrops")
+            local od = ItemField(iid, "objectDrops")
+            local vd = ItemField(iid, "vendors")
+            if (type(nd) == "table" and #nd > 0)
+                or (type(od) == "table" and #od > 0)
+                or (type(vd) == "table" and #vd > 0) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function IsQuestObtainableForPrep(qid)
     -- 1. Respect Questie's own hiddenQuests table (filters removed/SoD/unobtainable quests on Forever)
     if IsHiddenByQuestie(qid) then
@@ -2193,12 +2216,11 @@ local function IsQuestObtainableForPrep(qid)
     if not hasNpc and not hasObj and not hasItem then
         return false
     end
-    if not hasItem then
-        local npcSpawned = hasNpc and HasAnyNpcSpawn(npcs)
-        local objSpawned = hasObj and HasAnyObjectSpawn(objs)
-        if not npcSpawned and not objSpawned then
-            return false
-        end
+    local npcSpawned = hasNpc and HasAnyNpcSpawn(npcs)
+    local objSpawned = hasObj and HasAnyObjectSpawn(objs)
+    local itemObtainable = hasItem and HasAnyItemSource(items)
+    if not npcSpawned and not objSpawned and not itemObtainable then
+        return false
     end
 
     return true
@@ -2550,34 +2572,43 @@ function ns.GetZoneQuestXP(uiMapID, overridePlayerLevel)
                             and IsQuestObtainableForPrep(qid) then
                             local _, isRepeatable = GetQuestRepeatability(qid)
                             if not isRepeatable then
+                                local xpRow = questXpDB[qid]
+                                local xpLevel = type(xpRow) == "table" and xpRow[1] or nil
+                                local baseXP = type(xpRow) == "table" and xpRow[2] or nil
+                                local qLevel = QField(qid, "questLevel") or 0
+                                local effLevel = (qLevel > 0 and qLevel) or (xpLevel and xpLevel > 0 and xpLevel) or 0
+
                                 local reqLevel = QField(qid, "requiredLevel") or 0
                                 local reqMaxLevel = QField(qid, "requiredMaxLevel") or 0
-                                local meetsLevel = (reqLevel <= 0 or playerLevel >= reqLevel)
-                                    and (reqMaxLevel <= 0 or playerLevel <= reqMaxLevel)
-                                if meetsLevel then
-                                    local xpRow = questXpDB[qid]
-                                    local xpLevel = type(xpRow) == "table" and xpRow[1] or nil
-                                    local baseXP = type(xpRow) == "table" and xpRow[2] or nil
-                                    local qLevel = QField(qid, "questLevel") or 0
-                                    local effLevel = (qLevel > 0 and qLevel) or (xpLevel and xpLevel > 0 and xpLevel) or 0
+                                local meetsMin = (reqLevel > 0 and playerLevel >= reqLevel)
+                                    or (reqLevel <= 0 and (effLevel <= 0 or effLevel <= playerLevel + 5))
+                                local meetsMax = (reqMaxLevel <= 0 or playerLevel <= reqMaxLevel)
 
-                                    if effLevel > 0 then
-                                        local tier = ns.ClassifyQuestDifficulty(effLevel, playerLevel)
-                                        local bucket = summary[tier]
-                                        if bucket then
-                                            if xpLevel and xpLevel > 0 and baseXP and baseXP > 0 then
-                                                local earnedXP = isMaxLevel and 0 or ComputeForeverScaledXP(baseXP, xpLevel, playerLevel)
-                                                bucket.count = bucket.count + 1
-                                                bucket.xp = bucket.xp + earnedXP
-                                                summary.totalCount = summary.totalCount + 1
-                                                summary.totalXP = summary.totalXP + earnedXP
-                                                if tier ~= "grey" then
-                                                    summary.activeCount = summary.activeCount + 1
-                                                    summary.activeXP = summary.activeXP + earnedXP
-                                                end
-                                            else
-                                                summary.unknownXpCount = summary.unknownXpCount + 1
+                                if effLevel > 0 and meetsMin and meetsMax then
+                                    local tier = ns.ClassifyQuestDifficulty(effLevel, playerLevel)
+                                    local bucket = summary[tier]
+                                    if bucket then
+                                        if xpLevel and xpLevel > 0 and baseXP and baseXP > 0 then
+                                            local earnedXP = isMaxLevel and 0 or ComputeForeverScaledXP(baseXP, xpLevel, playerLevel)
+                                            bucket.count = bucket.count + 1
+                                            bucket.xp = bucket.xp + earnedXP
+                                            summary.totalCount = summary.totalCount + 1
+                                            summary.totalXP = summary.totalXP + earnedXP
+                                            if tier ~= "grey" then
+                                                summary.activeCount = summary.activeCount + 1
+                                                summary.activeXP = summary.activeXP + earnedXP
                                             end
+                                            local excl = QField(qid, "exclusiveTo")
+                                            if type(excl) == "table" then
+                                                for e = 1, #excl do
+                                                    local exID = excl[e]
+                                                    if type(exID) == "number" and exID > 0 then
+                                                        seenQuest[exID] = true
+                                                    end
+                                                end
+                                            end
+                                        else
+                                            summary.unknownXpCount = summary.unknownXpCount + 1
                                         end
                                     end
                                 end

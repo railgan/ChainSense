@@ -155,7 +155,8 @@ local function CreateResilientScrollFrame(name, parent)
         end
         local cur = self:GetVerticalScroll() or 0
         local maxScroll = (self.GetVerticalScrollRange and self.GetVerticalScrollRange()) or 0
-        if maxScroll < 0 then maxScroll = 0 end
+        if ns.IsSecret(cur) or type(cur) ~= "number" then cur = 0 end
+        if ns.IsSecret(maxScroll) or type(maxScroll) ~= "number" or maxScroll < 0 then maxScroll = 0 end
         local nextVal = math.max(0, math.min(maxScroll, cur - (delta * 24)))
         self:SetVerticalScroll(nextVal)
     end)
@@ -841,7 +842,10 @@ local function RefreshZonePrepUI()
             xpBtn:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 12, 10)
         end
         xpBtn.label:SetText(xpText)
-        local textWidth = (xpBtn.label.GetStringWidth and xpBtn.label:GetStringWidth()) or 140
+        local textWidth = xpBtn.label.GetStringWidth and xpBtn.label:GetStringWidth()
+        if ns.IsSecret(textWidth) or type(textWidth) ~= "number" or textWidth <= 0 then
+            textWidth = 140
+        end
         xpBtn:SetWidth(math.max(96, math.floor(textWidth + 18)))
         xpBtn:Show()
         if xpBtn.Raise then xpBtn:Raise() end
