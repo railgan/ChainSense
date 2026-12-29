@@ -1729,6 +1729,111 @@ local function ExtractItemCountForQuest(qid, itemID, itemName)
     return nil
 end
 
+local SPECIAL_EVENT_GATED = 2 -- QuestieDB specialFlags bit for holiday/event-gated quests
+
+local questieCorrectionsMod = nil
+local function IsHiddenByQuestie(qid)
+    if not questieCorrectionsMod and type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
+        local ok, qc = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieCorrections")
+        if ok and type(qc) == "table" then
+            questieCorrectionsMod = qc
+        end
+    end
+    local hidden = questieCorrectionsMod and questieCorrectionsMod.hiddenQuests
+    if type(hidden) == "table" and hidden[qid] then
+        return true
+    end
+    return false
+end
+
+local function HasAnyNpcSpawn(npcIds)
+    if type(npcIds) ~= "table" or #npcIds == 0 then
+        return false
+    end
+    local getSpawns = (providerType == "QuestieDB" and libQDB and libQDB.Npc and libQDB.Npc.spawns) or nil
+    if not getSpawns then
+        return true -- cannot check spawns; don't over-filter
+    end
+    for i = 1, #npcIds do
+        local sp = getSpawns(npcIds[i])
+        if type(sp) == "table" and next(sp) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function HasAnyObjectSpawn(objIds)
+    if type(objIds) ~= "table" or #objIds == 0 then
+        return false
+    end
+    local getSpawns = (providerType == "QuestieDB" and libQDB and libQDB.Object and libQDB.Object.spawns) or nil
+    if not getSpawns then
+        return true
+    end
+    for i = 1, #objIds do
+        local sp = getSpawns(objIds[i])
+        if type(sp) == "table" and next(sp) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function IsSodIncursionMission(qid, qName)
+    if type(qName) == "string" then
+        if qName:match("^Hinterlands Mission [IVX]+:")
+            or qName:match("^Ashenvale Mission [IVX]+:")
+            or qName:match("^Duskwood Mission [IVX]+:")
+            or qName:match("^Feralas Mission [IVX]+:") then
+            return true
+        end
+    end
+    return false
+end
+
+local function IsQuestObtainableForPrep(qid)
+    -- 1. Respect Questie's own hiddenQuests table (filters removed/SoD/unobtainable quests on Forever)
+    if IsHiddenByQuestie(qid) then
+        return false
+    end
+
+    -- 2. Skip holiday / event-gated quests
+    local special = QField(qid, "specialFlags") or 0
+    if HasBit53(special, SPECIAL_EVENT_GATED) then
+        return false
+    end
+
+    -- 3. Skip leftover SoD Nightmare Incursion missions even when Questie itself isn't loaded
+    local qName = QField(qid, "name")
+    if IsSodIncursionMission(qid, qName) then
+        return false
+    end
+
+    -- 4. Require at least one valid starter (and spawned starter NPC/Object when spawn data is available)
+    local startedBy = QField(qid, "startedBy")
+    if type(startedBy) == "table" then
+        local npcs = startedBy[1]
+        local objs = startedBy[2]
+        local items = startedBy[3]
+        local hasNpc = (type(npcs) == "table" and #npcs > 0)
+        local hasObj = (type(objs) == "table" and #objs > 0)
+        local hasItem = (type(items) == "table" and #items > 0)
+        if not hasNpc and not hasObj and not hasItem then
+            return false
+        end
+        if not hasItem then
+            local npcSpawned = hasNpc and HasAnyNpcSpawn(npcs)
+            local objSpawned = hasObj and HasAnyObjectSpawn(objs)
+            if not npcSpawned and not objSpawned then
+                return false
+            end
+        end
+    end
+
+    return true
+end
+
 -- Returns sorted list of buyable quest items for uncompleted leveling quests in uiMapID
 function ns.GetZonePrepItems(uiMapID)
     if not uiMapID or type(uiMapID) ~= "number" or uiMapID <= 0 or providerType == "Blizzard" then
@@ -1759,7 +1864,7 @@ function ns.GetZonePrepItems(uiMapID)
                 local qid = qList[i]
                 if not seenQuest[qid] then
                     seenQuest[qid] = true
-                    if IsQuestForPlayer(qid) and not IsQuestCompleted(qid) then
+                    if IsQuestForPlayer(qid) and not IsQuestCompleted(qid) and IsQuestObtainableForPrep(qid) then
                         local _, isRepeatable = GetQuestRepeatability(qid)
                         if not isRepeatable then
                             local sourceItem = QField(qid, "sourceItemId") or 0
