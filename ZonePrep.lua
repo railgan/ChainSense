@@ -1,13 +1,137 @@
 local _, ns = ...
 
 local mapButton = nil
+local xpBadge = nil
 local prepFrame = nil
 local rowButtons = {}
 local currentMapID = nil
 local currentItems = {}
+local currentXP = nil
 local activeFilter = "ALL" -- "ALL" | "MYLV" | "Vendor" | "AH"
 
 local READY_CHECK_ICON = "|TInterface\\RaidFrame\\ReadyCheck-Ready:11:11|t"
+
+local function FormatCompactXP(xp)
+    if not xp or xp <= 0 then
+        return "0"
+    end
+    if xp >= 100000 then
+        return ("%dk"):format(math.floor(xp / 1000 + 0.5))
+    elseif xp >= 1000 then
+        return ("%.1fk"):format(xp / 1000)
+    end
+    return tostring(math.floor(xp))
+end
+
+local function FormatExactXP(xp)
+    local s = tostring(math.floor(xp or 0))
+    local formatted = s
+    while true do
+        local nextStr, k = formatted:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+        formatted = nextStr
+        if k == 0 then break end
+    end
+    return formatted
+end
+
+local function BuildZoneXPSummaryLine(xpData)
+    if not xpData then
+        return nil
+    end
+    if xpData.isMaxLevel then
+        if xpData.totalCount > 0 then
+            return ns.Colorize(("XP: Max Lv (%d quests)"):format(xpData.totalCount), "Muted")
+        end
+        return nil
+    end
+
+    local parts = {}
+    if xpData.green.count > 0 then
+        parts[#parts + 1] = ns.Colorize("G " .. FormatCompactXP(xpData.green.xp), "Final")
+    end
+    if xpData.yellow.count > 0 then
+        parts[#parts + 1] = ns.Colorize("Y " .. FormatCompactXP(xpData.yellow.xp), "Story")
+    end
+    if xpData.orange.count > 0 then
+        parts[#parts + 1] = ns.Colorize("O " .. FormatCompactXP(xpData.orange.xp), "Raid")
+    end
+    if xpData.red.count > 0 then
+        parts[#parts + 1] = ns.Colorize("R " .. FormatCompactXP(xpData.red.xp), "Elite")
+    end
+    if #parts == 0 and xpData.grey.count > 0 then
+        parts[#parts + 1] = ns.Colorize("Grey " .. FormatCompactXP(xpData.grey.xp), "Standalone")
+    end
+    if #parts == 0 then
+        return nil
+    end
+    return ns.Colorize("XP:", "Muted") .. " " .. table.concat(parts, "  ")
+end
+
+local function PopulateZoneXPTooltip(tooltip, xpData, zoneName)
+    if not tooltip or not xpData then
+        return
+    end
+    local lvlSuffix = xpData.playerLevel and (" (Lv " .. xpData.playerLevel .. ")") or ""
+    tooltip:AddLine(("%s — Quest XP%s"):format(zoneName or "Zone", lvlSuffix), 1.00, 0.82, 0.00)
+
+    if xpData.isMaxLevel then
+        tooltip:AddLine(ns.Colorize("Max level — quests award gold instead of XP.", "Muted"), 1, 1, 1, true)
+    end
+
+    local function addTierRow(label, bucket, colorKey, alwaysShow)
+        if not alwaysShow and bucket.count == 0 then
+            return
+        end
+        local qWord = (bucket.count == 1) and "quest" or "quests"
+        local right = ("%d %s — %s XP"):format(bucket.count, qWord, FormatExactXP(bucket.xp))
+        if tooltip.AddDoubleLine then
+            tooltip:AddDoubleLine(ns.Colorize(label, colorKey), ns.Colorize(right, colorKey))
+        else
+            tooltip:AddLine(ns.Colorize(label .. ": " .. right, colorKey), 1, 1, 1, false)
+        end
+    end
+
+    addTierRow("Green quests", xpData.green, "Final", true)
+    addTierRow("Yellow quests", xpData.yellow, "Story", true)
+    addTierRow("Orange quests", xpData.orange, "Raid", false)
+    addTierRow("Red quests", xpData.red, "Elite", true)
+    addTierRow("Grey quests", xpData.grey, "Standalone", false)
+
+    tooltip:AddLine(" ")
+    local totalText = ("%s XP (%d %s)"):format(
+        FormatExactXP(xpData.activeXP),
+        xpData.activeCount,
+        xpData.activeCount == 1 and "quest" or "quests"
+    )
+    if not xpData.isMaxLevel and UnitXPMax then
+        local maxXP = UnitXPMax("player")
+        if not ns.IsSecret(maxXP) and type(maxXP) == "number" and maxXP > 0 and xpData.activeXP > 0 then
+            local pct = math.floor((xpData.activeXP / maxXP) * 100 + 0.5)
+            totalText = totalText .. ("  •  %d%% of Lv %d"):format(pct, xpData.playerLevel or 0)
+        end
+    end
+    if tooltip.AddDoubleLine then
+        tooltip:AddDoubleLine(ns.Colorize("Total (G/Y/O/R)", "Muted"), "|cffffffff" .. totalText .. "|r")
+    else
+        tooltip:AddLine(ns.Colorize("Total (G/Y/O/R): ", "Muted") .. "|cffffffff" .. totalText .. "|r", 1, 1, 1, false)
+    end
+
+    if xpData.grey.count > 0 and xpData.grey.xp > 0 then
+        local allText = ("%s XP (%d quests)"):format(FormatExactXP(xpData.totalXP), xpData.totalCount)
+        if tooltip.AddDoubleLine then
+            tooltip:AddDoubleLine(ns.Colorize("Incl. Grey", "Standalone"), ns.Colorize(allText, "Standalone"))
+        end
+    end
+
+    if xpData.unknownXpCount and xpData.unknownXpCount > 0 then
+        tooltip:AddLine(ns.Colorize(("Note: %d quest%s in this area had no recorded XP in QuestieDB."):format(
+            xpData.unknownXpCount,
+            xpData.unknownXpCount == 1 and "" or "s"
+        ), "Muted"), 1, 1, 1, true)
+    end
+
+    tooltip:AddLine(ns.Colorize("Excludes completed, repeatable, and unavailable quests.", "Muted"), 1, 1, 1, true)
+end
 
 local function CreateResilientScrollFrame(name, parent)
     local templates = { "UIPanelScrollFrameTemplate", "ScrollFrameTemplate", nil }
@@ -219,6 +343,17 @@ local function RenderPrepList()
         ns.Colorize(("(%d items%s)"):format(#filtered, playerSuffix), "Muted")
     ))
 
+    if prepFrame.xpLine then
+        local xpText = BuildZoneXPSummaryLine(currentXP)
+        if xpText then
+            prepFrame.xpLine:SetText(xpText)
+            prepFrame.xpLine:Show()
+        else
+            prepFrame.xpLine:SetText(ns.Colorize("XP: No uncompleted quest XP data for this area", "Muted"))
+            prepFrame.xpLine:Show()
+        end
+    end
+
     -- Update filter button styles
     for key, btn in pairs(prepFrame.filterButtons) do
         if key == activeFilter then
@@ -426,9 +561,30 @@ local function GetOrCreatePrepFrame()
         closeBtn:SetScript("OnClick", function() f:Hide() end)
     end
 
+    local xpStrip = CreateFrame("Frame", nil, f)
+    xpStrip:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+    xpStrip:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -2)
+    xpStrip:SetHeight(14)
+    xpStrip:EnableMouse(true)
+    local xpLine = xpStrip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    xpLine:SetAllPoints(xpStrip)
+    xpLine:SetJustifyH("LEFT")
+    xpLine:SetWordWrap(false)
+    f.xpLine = xpLine
+    xpStrip:SetScript("OnEnter", function(self)
+        if currentXP and GameTooltip and not GameTooltip:IsForbidden() then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            PopulateZoneXPTooltip(GameTooltip, currentXP, GetMapDisplayName(currentMapID))
+            GameTooltip:Show()
+        end
+    end)
+    xpStrip:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
     local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    sub:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
-    sub:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -2)
+    sub:SetPoint("TOPLEFT", xpStrip, "BOTTOMLEFT", 0, -2)
+    sub:SetPoint("TOPRIGHT", xpStrip, "BOTTOMRIGHT", 0, -2)
     sub:SetJustifyH("LEFT")
     sub:SetText(ns.Colorize("Buy before going • Sorted by quest level • Shift+Click to link for AH", "Muted"))
 
@@ -443,7 +599,7 @@ local function GetOrCreatePrepFrame()
     for _, cfg in ipairs(filters) do
         local b = CreateFrame("Button", nil, f)
         b:SetSize(cfg.w, 16)
-        b:SetPoint("TOPLEFT", f, "TOPLEFT", cfg.x, -42)
+        b:SetPoint("TOPLEFT", f, "TOPLEFT", cfg.x, -56)
         local lbl = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         lbl:SetPoint("LEFT", b, "LEFT", 0, 0)
         lbl:SetJustifyH("LEFT")
@@ -458,8 +614,8 @@ local function GetOrCreatePrepFrame()
     end
 
     local scrollFrame = CreateResilientScrollFrame("ChainSenseZonePrepScroll", f)
-    scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -64)
-    scrollFrame:SetPoint("TOPRIGHT", f, "TOPRIGHT", -28, -64)
+    scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -78)
+    scrollFrame:SetPoint("TOPRIGHT", f, "TOPRIGHT", -28, -78)
     scrollFrame:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 12)
     f.scrollFrame = scrollFrame
 
@@ -565,14 +721,74 @@ local function GetOrCreateMapButton()
     return b
 end
 
+local function GetOrCreateXPBadge()
+    if xpBadge or not WorldMapFrame then
+        return xpBadge
+    end
+
+    local parent = WorldMapFrame.BorderFrame or WorldMapFrame
+    local b = CreateFrame("Button", "ChainSenseZoneXPBadge", parent, "BackdropTemplate")
+    b:SetSize(160, 22)
+    b:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 12, 10)
+    b:SetFrameStrata("DIALOG")
+    b:SetFrameLevel(205)
+
+    if b.SetBackdrop then
+        b:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 10,
+            insets = { left = 2, right = 2, top = 2, bottom = 2 },
+        })
+        b:SetBackdropColor(0.06, 0.07, 0.09, 0.94)
+        b:SetBackdropBorderColor(0.75, 0.64, 0.28, 0.9)
+    end
+
+    local lbl = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    lbl:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b.label = lbl
+
+    b:SetScript("OnClick", function()
+        if #currentItems > 0 then
+            TogglePrepFrame()
+        end
+    end)
+
+    b:SetScript("OnEnter", function(self)
+        if self.SetBackdropBorderColor then
+            self:SetBackdropBorderColor(1.00, 0.85, 0.35, 1.0)
+        end
+        if currentXP and GameTooltip and not GameTooltip:IsForbidden() then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            PopulateZoneXPTooltip(GameTooltip, currentXP, GetMapDisplayName(currentMapID))
+            GameTooltip:Show()
+        end
+    end)
+
+    b:SetScript("OnLeave", function(self)
+        if self.SetBackdropBorderColor then
+            self:SetBackdropBorderColor(0.75, 0.64, 0.28, 0.9)
+        end
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    b:Hide()
+    xpBadge = b
+    return b
+end
+
 local function RefreshZonePrepUI()
     if not WorldMapFrame then
         return
     end
 
     local btn = GetOrCreateMapButton()
+    local xpBtn = GetOrCreateXPBadge()
     if not ns.GetDB().zonePrep or not WorldMapFrame:IsShown() then
         if btn then btn:Hide() end
+        if xpBtn then xpBtn:Hide() end
         if prepFrame and not ns.GetDB().zonePrep then
             prepFrame:Hide()
         end
@@ -583,27 +799,45 @@ local function RefreshZonePrepUI()
     if not mapID or ns.IsSecret(mapID) or type(mapID) ~= "number" or mapID <= 0 then
         currentMapID = nil
         currentItems = {}
+        currentXP = nil
         if btn then btn:Hide() end
+        if xpBtn then xpBtn:Hide() end
         return
     end
 
     currentMapID = mapID
     currentItems = (ns.GetZonePrepItems and ns.GetZonePrepItems(mapID)) or {}
+    currentXP = (ns.GetZoneQuestXP and ns.GetZoneQuestXP(mapID)) or nil
 
-    if #currentItems > 0 then
-        if btn then
-            btn.label:SetText(ns.Colorize(("Prep (%d)"):format(#currentItems), "Profession"))
-            btn:Show()
-            if btn.Raise then btn:Raise() end
+    local showPrepBtn = (#currentItems > 0)
+    if showPrepBtn and btn then
+        btn.label:SetText(ns.Colorize(("Prep (%d)"):format(#currentItems), "Profession"))
+        btn:Show()
+        if btn.Raise then btn:Raise() end
+    elseif btn then
+        btn:Hide()
+    end
+
+    local xpText = BuildZoneXPSummaryLine(currentXP)
+    if xpText and xpBtn then
+        local parent = WorldMapFrame.BorderFrame or WorldMapFrame
+        xpBtn:ClearAllPoints()
+        if showPrepBtn and btn then
+            xpBtn:SetPoint("LEFT", btn, "RIGHT", 6, 0)
+        else
+            xpBtn:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 12, 10)
         end
-        if prepFrame and prepFrame:IsShown() then
-            RenderPrepList()
-        end
-    else
-        if btn then btn:Hide() end
-        if prepFrame and prepFrame:IsShown() then
-            RenderPrepList()
-        end
+        xpBtn.label:SetText(xpText)
+        local textWidth = (xpBtn.label.GetStringWidth and xpBtn.label:GetStringWidth()) or 140
+        xpBtn:SetWidth(math.max(96, math.floor(textWidth + 18)))
+        xpBtn:Show()
+        if xpBtn.Raise then xpBtn:Raise() end
+    elseif xpBtn then
+        xpBtn:Hide()
+    end
+
+    if prepFrame and prepFrame:IsShown() then
+        RenderPrepList()
     end
 end
 
@@ -627,6 +861,7 @@ ns.OnInit(function()
             end)
             WorldMapFrame:HookScript("OnHide", function()
                 if mapButton then mapButton:Hide() end
+                if xpBadge then xpBadge:Hide() end
             end)
         end
     end
@@ -634,8 +869,9 @@ ns.OnInit(function()
     local ev = CreateFrame("Frame")
     ev:RegisterEvent("BAG_UPDATE_DELAYED")
     ev:RegisterEvent("QUEST_TURNED_IN")
+    ev:RegisterEvent("PLAYER_LEVEL_UP")
     ev:SetScript("OnEvent", function(_, event)
-        if event == "QUEST_TURNED_IN" then
+        if event == "QUEST_TURNED_IN" or event == "PLAYER_LEVEL_UP" then
             if ns.InvalidateZonePrepCache then
                 ns.InvalidateZonePrepCache()
             end
@@ -643,6 +879,7 @@ ns.OnInit(function()
                 RefreshZonePrepUI()
             elseif prepFrame and prepFrame:IsShown() and currentMapID then
                 currentItems = (ns.GetZonePrepItems and ns.GetZonePrepItems(currentMapID)) or {}
+                currentXP = (ns.GetZoneQuestXP and ns.GetZoneQuestXP(currentMapID)) or nil
                 RenderPrepList()
             end
         elseif event == "BAG_UPDATE_DELAYED" then

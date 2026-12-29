@@ -16,6 +16,8 @@ local reverseIndexDelayPending = false
 local dungeonAreaSet = nil      -- [areaID] = true
 local chainCache = {}           -- [questID] = info
 local zonePrepCache = {}        -- [uiMapID] = sorted prep item list
+local zoneXpCache = {}          -- ["uiMapID:playerLevel"] = zone XP summary
+local questXpDB = nil           -- [questID] = { xpLevel, baseXP } from QuestieDB Support "QuestXP"
 
 local CHUNK_SIZE = 300
 local MAX_DEPTH = 40
@@ -259,6 +261,7 @@ end
 function ns.InvalidateChainCache()
     WipeTable(chainCache)
     WipeTable(zonePrepCache)
+    WipeTable(zoneXpCache)
     reverseIndex = nil
     reverseIndexReady = false
     if reverseIndexTicker then
@@ -468,6 +471,7 @@ end
 
 function ns.InvalidateZonePrepCache()
     WipeTable(zonePrepCache)
+    WipeTable(zoneXpCache)
 end
 
 local function IsQuestCompleted(questID)
@@ -2230,11 +2234,223 @@ function ns.GetZonePrepItems(uiMapID)
     return result
 end
 
+--------------------------------------------------------------------------------
+-- Zone Quest XP Breakdown (Green / Yellow / Orange / Red / Grey per World Map area)
+--------------------------------------------------------------------------------
+local questXpInitialized = false
+
+local function InitQuestXP()
+    if questXpInitialized then
+        return
+    end
+    questXpInitialized = true
+
+    if providerType == "QuestieDB" and libQDB and libQDB.Support and libQDB.Support.Get then
+        local ok, support = pcall(libQDB.Support.Get, "QuestXP")
+        if ok and type(support) == "table" and type(support.db) == "table" then
+            questXpDB = support.db
+            return
+        end
+    end
+
+    if type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
+        local ok, qxp = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestXP")
+        if ok and type(qxp) == "table" and type(qxp.db) == "table" then
+            questXpDB = qxp.db
+        end
+    end
+end
+
+local function GetGreyLevel(playerLevel)
+    if type(_G.GetQuestGreenRange) == "function" then
+        local ok, range = pcall(_G.GetQuestGreenRange)
+        if ok and not ns.IsSecret(range) and type(range) == "number" and range > 0 then
+            return playerLevel - range
+        end
+    end
+    -- Classic / Forever grey quest level formula
+    if playerLevel <= 5 then
+        return 0
+    elseif playerLevel <= 39 then
+        return playerLevel - math.floor(playerLevel / 10) - 5
+    elseif playerLevel <= 59 then
+        return playerLevel - math.floor(playerLevel / 5) - 1
+    end
+    return playerLevel - 9
+end
+
+function ns.ClassifyQuestDifficulty(questLevel, playerLevel)
+    if not questLevel or questLevel <= 0 or not playerLevel or playerLevel <= 0 then
+        return "yellow"
+    end
+    local diff = questLevel - playerLevel
+    if diff >= 5 then
+        return "red"
+    elseif diff >= 3 then
+        return "orange"
+    elseif diff >= -2 then
+        return "yellow"
+    elseif questLevel > GetGreyLevel(playerLevel) then
+        return "green"
+    end
+    return "grey"
+end
+
+-- Exact WoW: Forever quest XP scaling (100% / 80% / 60% / 50%) + Classic rounding
+local function ComputeForeverScaledXP(baseXP, xpLevel, playerLevel)
+    if not baseXP or baseXP <= 0 or not xpLevel or xpLevel <= 0 then
+        return 0
+    end
+    local xpMult = 2 * (xpLevel - playerLevel) + 20
+    if xpMult < 5 then
+        xpMult = 5
+    elseif xpMult > 10 then
+        xpMult = 10
+    end
+    local xp = baseXP * xpMult / 10
+    if xp <= 100 then
+        xp = 5 * math.floor((xp + 2) / 5)
+    elseif xp <= 500 then
+        xp = 10 * math.floor((xp + 5) / 10)
+    elseif xp <= 1000 then
+        xp = 25 * math.floor((xp + 12) / 25)
+    else
+        xp = 50 * math.floor((xp + 25) / 50)
+    end
+    return math.floor(xp)
+end
+
+local function IsExclusiveQuestCompleted(qid)
+    local excl = QField(qid, "exclusiveTo")
+    if type(excl) == "table" then
+        for i = 1, #excl do
+            local exID = excl[i]
+            if exID and exID > 0 and IsQuestCompleted(exID) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function ns.GetZoneQuestXP(uiMapID, overridePlayerLevel)
+    if not uiMapID or type(uiMapID) ~= "number" or uiMapID <= 0 or providerType == "Blizzard" then
+        return nil
+    end
+
+    if not reverseIndexReady then
+        if not reverseIndexTicker and not (C_Timer and C_Timer.NewTicker) then
+            StartReverseIndexBuild()
+        else
+            return nil
+        end
+    end
+
+    InitQuestXP()
+    if not questXpDB then
+        return nil
+    end
+
+    local playerLevel = overridePlayerLevel
+    if not playerLevel then
+        local lvl = UnitLevel and UnitLevel("player")
+        if not ns.IsSecret(lvl) and type(lvl) == "number" and lvl > 0 then
+            playerLevel = lvl
+        end
+    end
+    if not playerLevel or playerLevel <= 0 then
+        return nil
+    end
+
+    local cacheKey = tostring(uiMapID) .. ":" .. tostring(playerLevel)
+    local cached = zoneXpCache[cacheKey]
+    if cached then
+        return cached
+    end
+
+    EnsureUiMapIndex()
+    local areas = uiMapToAreas and uiMapToAreas[uiMapID]
+    if not areas or #areas == 0 or not zoneQuests then
+        return nil
+    end
+
+    local maxLevel = (type(_G.GetMaxPlayerLevel) == "function" and _G.GetMaxPlayerLevel()) or 60
+    if ns.IsSecret(maxLevel) or type(maxLevel) ~= "number" or maxLevel <= 0 then
+        maxLevel = 60
+    end
+    local isMaxLevel = (playerLevel >= maxLevel)
+
+    local summary = {
+        playerLevel = playerLevel,
+        isMaxLevel = isMaxLevel,
+        green  = { count = 0, xp = 0 },
+        yellow = { count = 0, xp = 0 },
+        orange = { count = 0, xp = 0 },
+        red    = { count = 0, xp = 0 },
+        grey   = { count = 0, xp = 0 },
+        activeCount = 0,
+        activeXP = 0,
+        totalCount = 0,
+        totalXP = 0,
+        unknownXpCount = 0,
+    }
+
+    local seenQuest = {}
+    for a = 1, #areas do
+        local qList = zoneQuests[areas[a]]
+        if qList then
+            for i = 1, #qList do
+                local qid = qList[i]
+                if not seenQuest[qid] then
+                    seenQuest[qid] = true
+                    if IsQuestForPlayer(qid)
+                        and not IsQuestCompleted(qid)
+                        and not IsExclusiveQuestCompleted(qid)
+                        and IsQuestObtainableForPrep(qid) then
+                        local _, isRepeatable = GetQuestRepeatability(qid)
+                        if not isRepeatable then
+                            local xpRow = questXpDB[qid]
+                            local xpLevel = type(xpRow) == "table" and xpRow[1] or nil
+                            local baseXP = type(xpRow) == "table" and xpRow[2] or nil
+                            local qLevel = QField(qid, "questLevel") or 0
+                            local effLevel = (qLevel > 0 and qLevel) or (xpLevel and xpLevel > 0 and xpLevel) or 0
+
+                            if effLevel > 0 then
+                                local tier = ns.ClassifyQuestDifficulty(effLevel, playerLevel)
+                                local bucket = summary[tier]
+                                if bucket then
+                                    if xpLevel and xpLevel > 0 and baseXP and baseXP > 0 then
+                                        local earnedXP = isMaxLevel and 0 or ComputeForeverScaledXP(baseXP, xpLevel, playerLevel)
+                                        bucket.count = bucket.count + 1
+                                        bucket.xp = bucket.xp + earnedXP
+                                        summary.totalCount = summary.totalCount + 1
+                                        summary.totalXP = summary.totalXP + earnedXP
+                                        if tier ~= "grey" then
+                                            summary.activeCount = summary.activeCount + 1
+                                            summary.activeXP = summary.activeXP + earnedXP
+                                        end
+                                    else
+                                        summary.unknownXpCount = summary.unknownXpCount + 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    zoneXpCache[cacheKey] = summary
+    return summary
+end
+
 ns.OnInit(function()
     DetectProvider()
     InitEnums()
     InitPlayerMasks()
     InitDungeonAreas()
+    InitQuestXP()
     RefreshPlayerProfessions()
     QueueReverseIndexBuild(false)
 
@@ -2246,6 +2462,7 @@ ns.OnInit(function()
         if event == "SKILL_LINES_CHANGED" then
             RefreshPlayerProfessions()
             WipeTable(zonePrepCache)
+            WipeTable(zoneXpCache)
             QueueUIRefresh()
         elseif (event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED") and arg1 then
             if pendingItemLoads[arg1] then
