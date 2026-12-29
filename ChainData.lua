@@ -380,7 +380,7 @@ local function RefreshPlayerProfessions()
         end
     end
 
-    if foundAnyAPI then
+    if foundAnyAPI and next(skills) ~= nil then
         playerProfessions = skills
     else
         playerProfessions = nil
@@ -484,6 +484,19 @@ local function IsQuestCompleted(questID)
     return false
 end
 
+local function IsExclusiveQuestCompleted(qid)
+    local excl = QField(qid, "exclusiveTo")
+    if type(excl) == "table" then
+        for i = 1, #excl do
+            local exID = excl[i]
+            if exID and exID > 0 and IsQuestCompleted(exID) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function GetSafeQuestTitle(questID)
     if not questID or type(questID) ~= "number" or questID <= 0 then
         return nil
@@ -568,10 +581,14 @@ local function StartReverseIndexBuild()
     local getPreSingle = nil
     local getPreGroup = nil
     local getZoneOrSort = nil
+    local getStartedBy = nil
+    local getNpcSpawns = nil
     if providerType == "QuestieDB" and libQDB and libQDB.Quest then
         getPreSingle = libQDB.Quest.preQuestSingle
         getPreGroup = libQDB.Quest.preQuestGroup
         getZoneOrSort = libQDB.Quest.zoneOrSort
+        getStartedBy = libQDB.Quest.startedBy
+        getNpcSpawns = libQDB.Npc and libQDB.Npc.spawns
     elseif providerType == "Questie" and legacyQuestieDB then
         local querySingle = legacyQuestieDB.QueryQuestSingle
         getPreSingle = function(qid) return querySingle(qid, "preQuestSingle") end
@@ -608,12 +625,32 @@ local function StartReverseIndexBuild()
             end
             if getZoneOrSort then
                 local areaID = getZoneOrSort(qid)
-                if type(areaID) == "number" and areaID > 0 then
-                    local bucket = pendingZones[areaID]
-                    if not bucket then
-                        pendingZones[areaID] = { qid }
-                    else
-                        bucket[#bucket + 1] = qid
+                if type(areaID) == "number" then
+                    if areaID > 0 then
+                        local bucket = pendingZones[areaID]
+                        if not bucket then
+                            pendingZones[areaID] = { qid }
+                        else
+                            bucket[#bucket + 1] = qid
+                        end
+                    elseif areaID < 0 and getStartedBy and getNpcSpawns then
+                        local startedBy = getStartedBy(qid)
+                        local npcs = type(startedBy) == "table" and startedBy[1]
+                        if type(npcs) == "table" and npcs[1] then
+                            local sp = getNpcSpawns(npcs[1])
+                            if type(sp) == "table" then
+                                for spawnAreaID in pairs(sp) do
+                                    if type(spawnAreaID) == "number" and spawnAreaID > 0 then
+                                        local bucket = pendingZones[spawnAreaID]
+                                        if not bucket then
+                                            pendingZones[spawnAreaID] = { qid }
+                                        else
+                                            bucket[#bucket + 1] = qid
+                                        end
+                                    end
+                                end
+                            end
+                        end
                     end
                 end
             end
@@ -1682,6 +1719,21 @@ end
 --------------------------------------------------------------------------------
 -- Zone Prep: Buyable Quest Items for Any Selected World Map Zone
 --------------------------------------------------------------------------------
+local function LoadZoneDBTable(raw)
+    if type(raw) == "table" then
+        return raw
+    elseif type(raw) == "string" and loadstring then
+        local fn = loadstring(raw)
+        if fn then
+            local okLoad, tbl = pcall(fn)
+            if okLoad and type(tbl) == "table" then
+                return tbl
+            end
+        end
+    end
+    return nil
+end
+
 local function EnsureUiMapIndex()
     if uiMapToAreas ~= nil then
         return
@@ -1697,33 +1749,46 @@ local function EnsureUiMapIndex()
         return
     end
 
-    local raw = (type(zoneDB.private) == "table" and zoneDB.private.areaIdToUiMapId)
-        or zoneDB.areaIdToUiMapId
-    local mapping = nil
-    if type(raw) == "table" then
-        mapping = raw
-    elseif type(raw) == "string" and loadstring then
-        local fn = loadstring(raw)
-        if fn then
-            local okLoad, tbl = pcall(fn)
-            if okLoad and type(tbl) == "table" then
-                mapping = tbl
-            end
-        end
-    end
-
+    local priv = type(zoneDB.private) == "table" and zoneDB.private or nil
+    local mapping = LoadZoneDBTable((priv and priv.areaIdToUiMapId) or zoneDB.areaIdToUiMapId)
     if type(mapping) ~= "table" then
         return
     end
 
+    local areaToMap = {}
     for areaID, mapID in pairs(mapping) do
         if type(areaID) == "number" and type(mapID) == "number" and mapID > 0 then
-            local list = uiMapToAreas[mapID]
-            if not list then
-                uiMapToAreas[mapID] = { areaID }
-            else
-                list[#list + 1] = areaID
+            areaToMap[areaID] = mapID
+        end
+    end
+
+    local overrides = LoadZoneDBTable((priv and priv.areaIdToUiMapIdOverride) or zoneDB.areaIdToUiMapIdOverride)
+    if type(overrides) == "table" then
+        for areaID, mapID in pairs(overrides) do
+            if type(areaID) == "number" and type(mapID) == "number" and mapID > 0 then
+                areaToMap[areaID] = mapID
             end
+        end
+    end
+
+    local subZones = LoadZoneDBTable((priv and priv.subZoneToParentZone) or zoneDB.subZoneToParentZone)
+    if type(subZones) == "table" then
+        for subAreaID, parentAreaID in pairs(subZones) do
+            if type(subAreaID) == "number" and not areaToMap[subAreaID] and type(parentAreaID) == "number" then
+                local parentMapID = areaToMap[parentAreaID]
+                if parentMapID and parentMapID > 0 then
+                    areaToMap[subAreaID] = parentMapID
+                end
+            end
+        end
+    end
+
+    for areaID, mapID in pairs(areaToMap) do
+        local list = uiMapToAreas[mapID]
+        if not list then
+            uiMapToAreas[mapID] = { areaID }
+        else
+            list[#list + 1] = areaID
         end
     end
 end
@@ -1754,8 +1819,9 @@ local function GetNpcName(npcID)
     return nil
 end
 
-local pendingItemLoads = {} -- [itemID] = true
+local pendingItemLoads = {}   -- [itemID] = true
 local requestedItemLoads = {} -- [itemID] = true (avoid re-requesting invalid/missing IDs)
+local itemLoadRetries = {}    -- [itemID] = retry count on ITEM_DATA_LOAD_RESULT failure (max 2)
 local itemLoadRefreshPending = false
 
 local function ScheduleItemLoadRefresh()
@@ -1788,9 +1854,61 @@ local function RequestItemData(itemID)
     end
 end
 
+local function GetPlayerFactionLetter()
+    if type(_G.UnitFactionGroup) == "function" then
+        local faction = _G.UnitFactionGroup("player")
+        if not ns.IsSecret(faction) then
+            if faction == "Alliance" then return "A" end
+            if faction == "Horde" then return "H" end
+        end
+    end
+    return nil
+end
+
+local function IsNpcFriendlyToPlayer(npcID, playerFaction)
+    if not playerFaction then
+        return true
+    end
+    if providerType == "QuestieDB" and libQDB and libQDB.Npc and libQDB.Npc.friendlyToFaction then
+        local friendly = libQDB.Npc.friendlyToFaction(npcID)
+        if type(friendly) == "string" and friendly ~= "" then
+            if not friendly:find(playerFaction, 1, true) then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function HasOverworldSpawn(npcID)
+    if providerType == "QuestieDB" and libQDB and libQDB.Npc and libQDB.Npc.spawns then
+        local sp = libQDB.Npc.spawns(npcID)
+        if type(sp) ~= "table" then
+            return false
+        end
+        for areaID, coords in pairs(sp) do
+            if type(areaID) == "number" and areaID > 0
+                and (type(coords) ~= "table" or next(coords) ~= nil)
+                and not (dungeonAreaSet and dungeonAreaSet[areaID])
+                and not RAID_AREAS[areaID]
+                and not NON_DUNGEON_AREAS[areaID] then
+                return true
+            end
+        end
+        return false
+    end
+    return true
+end
+
 -- Returns source ("Vendor" | "AH" | "PENDING" | nil), itemName, vendorName, alsoDrops
 local function ClassifyBuyableItem(itemID)
     if not itemID or type(itemID) ~= "number" or itemID <= 0 then
+        return nil
+    end
+
+    -- Reject Conjured (0x2) and Party Loot / quest-only drop (0x800) items
+    local itemFlags = ItemField(itemID, "flags") or 0
+    if HasBit53(itemFlags, 0x2) or HasBit53(itemFlags, 0x800) then
         return nil
     end
 
@@ -1817,6 +1935,24 @@ local function ClassifyBuyableItem(itemID)
         if not ns.IsSecret(bType) and type(bType) == "number" then
             bindType = bType
         end
+
+        -- NEVER guess for uncached items! Request client item data so we can strictly verify bindType & classID
+        -- for both Vendor and AH paths.
+        if liveClassID == nil or bindType == nil then
+            if pendingItemLoads[itemID] then
+                return "PENDING"
+            elseif C_Item.RequestLoadItemDataByID and not requestedItemLoads[itemID] then
+                RequestItemData(itemID)
+                return "PENDING"
+            end
+            return nil
+        end
+
+        -- Strictly exclude Bind on Pickup (1), Quest-bound (4), Warbound (7/8/9), or any non-tradeable bind type.
+        -- Allow only None (0), Bind on Equip (2), and Bind on Use (3).
+        if bindType ~= 0 and bindType ~= 2 and bindType ~= 3 then
+            return nil
+        end
     end
 
     local npcDrops = ItemField(itemID, "npcDrops")
@@ -1824,62 +1960,43 @@ local function ClassifyBuyableItem(itemID)
     local alsoDrops = (type(npcDrops) == "table" and #npcDrops > 0)
         or (type(objDrops) == "table" and #objDrops > 0)
 
-    -- 1. Vendor-sold items (verify at least one vendor actually spawns in the world when spawn data exists)
-    if hasVendor then
-        if not itemName or itemName == "" then
-            return nil
-        end
-        local vendorSpawned = true
-        if providerType == "QuestieDB" and libQDB and libQDB.Npc and libQDB.Npc.spawns then
-            vendorSpawned = false
-            for i = 1, #vendors do
-                local sp = libQDB.Npc.spawns(vendors[i])
-                if type(sp) == "table" and next(sp) ~= nil then
-                    vendorSpawned = true
-                    break
-                end
+    -- 1. Vendor-sold items (must have a friendly, overworld-spawned vendor; liveClassID == 12 allowed when bindType is 0/2/3)
+    if hasVendor and itemName and itemName ~= "" then
+        local playerFaction = GetPlayerFactionLetter()
+        local matchedVendorID = nil
+        for i = 1, #vendors do
+            local vid = vendors[i]
+            if IsNpcFriendlyToPlayer(vid, playerFaction) and HasOverworldSpawn(vid) then
+                matchedVendorID = vid
+                break
             end
         end
-        if vendorSpawned then
-            local vendorName = GetNpcName(vendors[1])
+        if matchedVendorID then
+            local vendorName = GetNpcName(matchedVendorID)
             return "Vendor", itemName, vendorName, alsoDrops
         end
     end
 
     -- 2. Auction House / tradeable items:
-    -- NEVER guess AH-buyable for uncached items! Request client item data so we can strictly verify bindType & classID.
     if hasItemInfoAPI then
-        if liveClassID == nil or bindType == nil then
-            if C_Item.RequestLoadItemDataByID and not requestedItemLoads[itemID] then
-                RequestItemData(itemID)
-                return "PENDING"
-            end
-            return nil
-        end
-
-        -- Strictly exclude Bind on Pickup (1), Quest-bound (4), or any non-tradeable bind type.
-        -- Allow only None (0), Bind on Equip (2), and Bind on Use (3).
-        if bindType ~= 0 and bindType ~= 2 and bindType ~= 3 then
-            return nil
-        end
-
-        -- Strictly exclude Quest Items (12)
+        -- Strictly exclude Quest Items (12) on AH
         if liveClassID == 12 then
             return nil
         end
 
-        -- Allow only genuinely tradeable/buyable item classes:
-        -- 0=Consumable, 1=Container, 2=Weapon, 4=Armor, 5=Reagent, 7=Trade Goods, 9=Recipe, 15/1=Misc Reagent
+        -- Allow genuinely tradeable/buyable item classes:
+        -- 0=Consumable, 1=Container, 2=Weapon, 4=Armor, 5=Reagent, 7=Trade Goods, 9=Recipe,
+        -- 15/0=Misc Junk, 15/1=Misc Reagent, 15/4=Misc Other (bindType 0/2/3 already enforced above)
         local allowedClass = (liveClassID == 0 or liveClassID == 1 or liveClassID == 2
             or liveClassID == 4 or liveClassID == 5 or liveClassID == 7 or liveClassID == 9
-            or (liveClassID == 15 and liveSubClassID == 1))
+            or (liveClassID == 15 and (liveSubClassID == 0 or liveSubClassID == 1 or liveSubClassID == 4)))
         if not allowedClass then
             return nil
         end
     else
         -- Headless test fallback when C_Item.GetItemInfo does not exist
         local itemClass = ItemField(itemID, "class")
-        if itemClass == nil or itemClass == 12 or itemClass == 15 then
+        if itemClass == nil or itemClass == 12 then
             return nil
         end
     end
@@ -1979,8 +2096,6 @@ local function ExtractItemCountForQuest(qid, itemID, itemName)
     return nil
 end
 
-local SPECIAL_EVENT_GATED = 2 -- QuestieDB specialFlags bit for holiday/event-gated quests
-
 local function HasAnyNpcSpawn(npcIds)
     if type(npcIds) ~= "table" or #npcIds == 0 then
         return false
@@ -2035,12 +2150,6 @@ local function IsQuestObtainableForPrep(qid)
 
     -- 2. Skip quests requiring professions or specializations the player does not have
     if not PlayerMeetsProfessionRequirements(qid) then
-        return false
-    end
-
-    -- 3. Skip holiday / event-gated quests
-    local special = QField(qid, "specialFlags") or 0
-    if HasBit53(special, SPECIAL_EVENT_GATED) then
         return false
     end
 
@@ -2111,7 +2220,7 @@ function ns.GetZonePrepItems(uiMapID)
                 local qid = qList[i]
                 if not seenQuest[qid] then
                     seenQuest[qid] = true
-                    if IsQuestForPlayer(qid) and not IsQuestCompleted(qid) and IsQuestObtainableForPrep(qid) then
+                    if IsQuestForPlayer(qid) and not IsQuestCompleted(qid) and not IsExclusiveQuestCompleted(qid) and IsQuestObtainableForPrep(qid) then
                         local _, isRepeatable = GetQuestRepeatability(qid)
                         if not isRepeatable then
                             local sourceItem = QField(qid, "sourceItemId") or 0
@@ -2134,6 +2243,18 @@ function ns.GetZonePrepItems(uiMapID)
                             if type(reqSrc) == "table" then
                                 for j = 1, #reqSrc do
                                     local itemID = reqSrc[j]
+                                    if type(itemID) == "number" and itemID > 0 and itemID ~= sourceItem then
+                                        candidateItems = candidateItems or {}
+                                        candidateItems[itemID] = true
+                                    end
+                                end
+                            end
+
+                            local startedBy = QField(qid, "startedBy")
+                            if type(startedBy) == "table" and type(startedBy[3]) == "table" then
+                                local startItems = startedBy[3]
+                                for j = 1, #startItems do
+                                    local itemID = startItems[j]
                                     if type(itemID) == "number" and itemID > 0 and itemID ~= sourceItem then
                                         candidateItems = candidateItems or {}
                                         candidateItems[itemID] = true
@@ -2320,19 +2441,6 @@ local function ComputeForeverScaledXP(baseXP, xpLevel, playerLevel)
     return math.floor(xp)
 end
 
-local function IsExclusiveQuestCompleted(qid)
-    local excl = QField(qid, "exclusiveTo")
-    if type(excl) == "table" then
-        for i = 1, #excl do
-            local exID = excl[i]
-            if exID and exID > 0 and IsQuestCompleted(exID) then
-                return true
-            end
-        end
-    end
-    return false
-end
-
 function ns.GetZoneQuestXP(uiMapID, overridePlayerLevel)
     if not uiMapID or type(uiMapID) ~= "number" or uiMapID <= 0 or providerType == "Blizzard" then
         return nil
@@ -2458,7 +2566,7 @@ ns.OnInit(function()
     evFrame:RegisterEvent("SKILL_LINES_CHANGED")
     evFrame:RegisterEvent("ITEM_DATA_LOAD_RESULT")
     evFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-    evFrame:SetScript("OnEvent", function(_, event, arg1)
+    evFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if event == "SKILL_LINES_CHANGED" then
             RefreshPlayerProfessions()
             WipeTable(zonePrepCache)
@@ -2467,6 +2575,13 @@ ns.OnInit(function()
         elseif (event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED") and arg1 then
             if pendingItemLoads[arg1] then
                 pendingItemLoads[arg1] = nil
+                if event == "ITEM_DATA_LOAD_RESULT" and arg2 == false then
+                    local retries = itemLoadRetries[arg1] or 0
+                    if retries < 2 then
+                        itemLoadRetries[arg1] = retries + 1
+                        requestedItemLoads[arg1] = nil
+                    end
+                end
                 ScheduleItemLoadRefresh()
             end
         end

@@ -299,10 +299,17 @@ local function IsItemRelevantForLevel(entry, playerLevel)
         return false
     end
     local topLevel = entry.maxQuestLevel or entry.minQuestLevel
-    if topLevel and topLevel < (playerLevel - 8) then
-        return false
+    if topLevel then
+        if ns.ClassifyQuestDifficulty then
+            if ns.ClassifyQuestDifficulty(topLevel, playerLevel) == "grey" then
+                return false
+            end
+        elseif topLevel < (playerLevel - 8) then
+            return false
+        end
     end
-    if entry.minQuestLevel and entry.minQuestLevel > (playerLevel + 6) then
+    if (not entry.minReqLevel or entry.minReqLevel > playerLevel)
+        and entry.minQuestLevel and entry.minQuestLevel > (playerLevel + 6) then
         return false
     end
     return true
@@ -789,8 +796,14 @@ local function RefreshZonePrepUI()
     if not ns.GetDB().zonePrep or not WorldMapFrame:IsShown() then
         if btn then btn:Hide() end
         if xpBtn then xpBtn:Hide() end
-        if prepFrame and not ns.GetDB().zonePrep then
-            prepFrame:Hide()
+        if not ns.GetDB().zonePrep then
+            if prepFrame then
+                prepFrame:Hide()
+            end
+        elseif prepFrame and prepFrame:IsShown() and currentMapID then
+            currentItems = (ns.GetZonePrepItems and ns.GetZonePrepItems(currentMapID)) or {}
+            currentXP = (ns.GetZoneQuestXP and ns.GetZoneQuestXP(currentMapID)) or nil
+            RenderPrepList()
         end
         return
     end
