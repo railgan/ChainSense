@@ -45,15 +45,15 @@ local CLASS_SORTS = {
 }
 
 local PROFESSION_SORTS = {
-    [-24]  = true, -- Herbalism
-    [-101] = true, -- Fishing
-    [-121] = true, -- Blacksmithing
-    [-181] = true, -- Alchemy
-    [-182] = true, -- Leatherworking
-    [-201] = true, -- Engineering
-    [-264] = true, -- Tailoring
-    [-304] = true, -- Cooking
-    [-324] = true, -- First Aid
+    [-24]  = 182, -- Herbalism
+    [-101] = 356, -- Fishing
+    [-121] = 164, -- Blacksmithing
+    [-181] = 171, -- Alchemy
+    [-182] = 165, -- Leatherworking
+    [-201] = 202, -- Engineering
+    [-264] = 197, -- Tailoring
+    [-304] = 185, -- Cooking
+    [-324] = 129, -- First Aid
 }
 
 -- Quest flags (populated from libQDB.Enum.questFlags / specialFlags when available)
@@ -313,6 +313,144 @@ local function IsQuestForPlayer(questID)
     return true
 end
 
+local playerProfessions = nil -- [skillLineID] = rank (table when detected, nil if unavailable)
+local questieProfMod = nil
+
+local function RefreshPlayerProfessions()
+    local skills = {}
+    local foundAnyAPI = false
+
+    -- 1. WoW: Forever native C_SkillInfo API
+    if C_SkillInfo and C_SkillInfo.GetNumSkillLines and C_SkillInfo.GetSkillLineInfo then
+        foundAnyAPI = true
+        local okNum, num = pcall(C_SkillInfo.GetNumSkillLines)
+        if okNum and type(num) == "number" then
+            for i = 1, num do
+                local okInfo, info = pcall(C_SkillInfo.GetSkillLineInfo, i)
+                if okInfo and type(info) == "table" and not ns.IsSecretTable(info) and not info.isHeader then
+                    local sid = info.skillLineID or info.skillID
+                    local rank = info.skillRank or info.rank or 1
+                    if not ns.IsSecret(sid) and type(sid) == "number" and sid > 0 then
+                        if ns.IsSecret(rank) or type(rank) ~= "number" then rank = 1 end
+                        skills[sid] = rank
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. Mainline / Forever GetProfessions + GetProfessionInfo
+    if type(_G.GetProfessions) == "function" and type(_G.GetProfessionInfo) == "function" then
+        foundAnyAPI = true
+        local p1, p2, arch, fish, cook, firstAid = _G.GetProfessions()
+        local slots = { p1, p2, arch, fish, cook, firstAid }
+        for i = 1, #slots do
+            local idx = slots[i]
+            if idx then
+                local _, _, skillLevel, _, _, _, skillLine = _G.GetProfessionInfo(idx)
+                if not ns.IsSecret(skillLine) and type(skillLine) == "number" and skillLine > 0 then
+                    if ns.IsSecret(skillLevel) or type(skillLevel) ~= "number" then skillLevel = 1 end
+                    if not skills[skillLine] or skillLevel > skills[skillLine] then
+                        skills[skillLine] = skillLevel
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. QuestieProfessions fallback (when Questie is loaded)
+    if not questieProfMod and type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
+        local ok, qp = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieProfessions")
+        if ok and type(qp) == "table" then
+            questieProfMod = qp
+        end
+    end
+    if questieProfMod and type(questieProfMod.playerProfessions) == "table" then
+        foundAnyAPI = true
+        for sid, data in pairs(questieProfMod.playerProfessions) do
+            if type(sid) == "number" and sid > 0 then
+                local rank = (type(data) == "table" and (data[1] or data.rank)) or (type(data) == "number" and data) or 1
+                if not skills[sid] or rank > skills[sid] then
+                    skills[sid] = rank
+                end
+            end
+        end
+    end
+
+    if foundAnyAPI then
+        playerProfessions = skills
+    else
+        playerProfessions = nil
+    end
+end
+
+local function PlayerHasSkill(skillID)
+    if not skillID or skillID <= 0 then
+        return true
+    end
+    if playerProfessions == nil then
+        RefreshPlayerProfessions()
+    end
+    if playerProfessions == nil then
+        return true -- no profession API available in this environment
+    end
+    return playerProfessions[skillID] ~= nil
+end
+
+local function PlayerMeetsProfessionRequirements(questID)
+    if providerType == "Blizzard" then
+        return true
+    end
+
+    -- 1. Explicit requiredSkill = { skillId, minSkillValue }
+    local reqSkill = QField(questID, "requiredSkill")
+    if type(reqSkill) == "table" and type(reqSkill[1]) == "number" and reqSkill[1] > 0 then
+        if not PlayerHasSkill(reqSkill[1]) then
+            return false
+        end
+    end
+
+    -- 2. Alternative profession rank requirements: requiredRanks = { { skillId, value }, ... }
+    local reqRanks = QField(questID, "requiredRanks")
+    if type(reqRanks) == "table" and #reqRanks > 0 then
+        local matchedAny = false
+        for i = 1, #reqRanks do
+            local pair = reqRanks[i]
+            local sid = type(pair) == "table" and pair[1] or nil
+            if type(sid) == "number" and sid > 0 and PlayerHasSkill(sid) then
+                matchedAny = true
+                break
+            end
+        end
+        if not matchedAny then
+            return false
+        end
+    end
+
+    -- 3. Profession specialization spell requirement
+    local reqSpec = QField(questID, "requiredSpecialization")
+    if type(reqSpec) == "number" and reqSpec > 0 then
+        if type(_G.IsPlayerSpell) == "function" or type(_G.IsSpellKnown) == "function" then
+            local known = (_G.IsPlayerSpell and _G.IsPlayerSpell(reqSpec))
+                or (_G.IsSpellKnown and _G.IsSpellKnown(reqSpec))
+            if not known then
+                return false
+            end
+        end
+    end
+
+    -- 4. Profession quest sort category (e.g. -121 Blacksmithing, -201 Engineering)
+    local zoneOrSort = QField(questID, "zoneOrSort") or 0
+    local sortSkillID = PROFESSION_SORTS[zoneOrSort]
+    if type(sortSkillID) == "number" and sortSkillID > 0 then
+        if not PlayerHasSkill(sortSkillID) then
+            return false
+        end
+    end
+
+    return true
+end
+
 local questieCorrectionsMod = nil
 local function IsHiddenByQuestie(qid)
     if not questieCorrectionsMod and type(_G.QuestieLoader) == "table" and type(_G.QuestieLoader.ImportModule) == "function" then
@@ -559,6 +697,7 @@ local function GetNextCandidates(questID)
     local function push(id)
         if id and id > 0 and id ~= questID and not seen[id]
             and QExists(id) and IsQuestForPlayer(id)
+            and PlayerMeetsProfessionRequirements(id)
             and not IsHiddenByQuestie(id)
             and not IsExcludedFollowUp(id, questID) then
             seen[id] = true
@@ -1809,7 +1948,12 @@ local function IsQuestObtainableForPrep(qid)
         return false
     end
 
-    -- 2. Skip holiday / event-gated quests
+    -- 2. Skip quests requiring professions or specializations the player does not have
+    if not PlayerMeetsProfessionRequirements(qid) then
+        return false
+    end
+
+    -- 3. Skip holiday / event-gated quests
     local special = QField(qid, "specialFlags") or 0
     if HasBit53(special, SPECIAL_EVENT_GATED) then
         return false
@@ -2005,5 +2149,14 @@ ns.OnInit(function()
     InitEnums()
     InitPlayerMasks()
     InitDungeonAreas()
+    RefreshPlayerProfessions()
     QueueReverseIndexBuild(false)
+
+    local skillFrame = CreateFrame("Frame")
+    skillFrame:RegisterEvent("SKILL_LINES_CHANGED")
+    skillFrame:SetScript("OnEvent", function()
+        RefreshPlayerProfessions()
+        WipeTable(zonePrepCache)
+        QueueUIRefresh()
+    end)
 end)
