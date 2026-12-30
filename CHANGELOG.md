@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.1.2
+- Set `## Interface: 16001, 16002` in both `.toc` files so ChainSense loads cleanly on **live WoW: Forever `1.60.1`** without an "Incompatible" warning while also supporting **`1.60.2` PTR**.
+
 ## v1.1.1
 - Updated TOC `## Interface:` to **`16002`** for **World of Warcraft: Forever `1.60.2`**.
 
