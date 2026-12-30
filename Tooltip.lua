@@ -1,6 +1,8 @@
 local _, ns = ...
 
 local augmentedInstanceID = nil
+local augmentedShiftState = nil
+local activeUnitTooltip = false
 
 local function ExtractQuestIDsFromTooltipData(data)
     if not data or ns.IsSecretTable(data) then
@@ -61,10 +63,12 @@ local function OnUnitTooltip(tooltip, data)
         end
     end
 
-    -- Deduplicate repeated post-calls for the same tooltip payload
+    local showFull = (IsShiftKeyDown and IsShiftKeyDown()) and true or false
+
+    -- Deduplicate repeated post-calls for the same tooltip payload & shift state
     local instanceID = data.dataInstanceID
     if not ns.IsSecret(instanceID) and instanceID ~= nil then
-        if augmentedInstanceID == instanceID then
+        if augmentedInstanceID == instanceID and augmentedShiftState == showFull then
             return
         end
     end
@@ -77,7 +81,6 @@ local function OnUnitTooltip(tooltip, data)
     local addedAny = false
     local hasAnyChain = false
     local multiple = #questIDs > 1
-    local showFull = IsShiftKeyDown and IsShiftKeyDown()
 
     for i = 1, #questIDs do
         local qid = questIDs[i]
@@ -111,8 +114,12 @@ local function OnUnitTooltip(tooltip, data)
         tooltip:AddLine("  " .. ns.Colorize("(Hold Shift for full chain)", "Muted"), 1, 1, 1, false)
     end
 
-    if addedAny and not ns.IsSecret(instanceID) and instanceID ~= nil then
-        augmentedInstanceID = instanceID
+    if addedAny then
+        activeUnitTooltip = hasAnyChain
+        if not ns.IsSecret(instanceID) and instanceID ~= nil then
+            augmentedInstanceID = instanceID
+            augmentedShiftState = showFull
+        end
     end
 end
 
@@ -161,6 +168,7 @@ local function OnQuestTooltip(tooltip, data)
 
     if not ns.IsSecret(instanceID) and instanceID ~= nil then
         augmentedInstanceID = instanceID
+        augmentedShiftState = nil
     end
 end
 
@@ -168,8 +176,34 @@ ns.OnInit(function()
     if GameTooltip and GameTooltip.HookScript then
         GameTooltip:HookScript("OnTooltipCleared", function()
             augmentedInstanceID = nil
+            augmentedShiftState = nil
+            activeUnitTooltip = false
+        end)
+        GameTooltip:HookScript("OnHide", function()
+            activeUnitTooltip = false
         end)
     end
+
+    local modFrame = CreateFrame("Frame")
+    modFrame:RegisterEvent("MODIFIER_STATE_CHANGED")
+    modFrame:SetScript("OnEvent", function(_, _, key)
+        if key ~= "LSHIFT" and key ~= "RSHIFT" then
+            return
+        end
+        if not activeUnitTooltip or not ns.GetDB().tooltip then
+            return
+        end
+        if not GameTooltip or GameTooltip:IsForbidden() or not GameTooltip:IsShown() then
+            return
+        end
+        augmentedInstanceID = nil
+        augmentedShiftState = nil
+        if UnitExists and UnitExists("mouseover") and GameTooltip.SetUnit then
+            GameTooltip:SetUnit("mouseover")
+        elseif GameTooltip.RefreshData then
+            GameTooltip:RefreshData()
+        end
+    end)
 
     if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
         if Enum.TooltipDataType.Unit then
