@@ -1,4 +1,4 @@
-## Interface: 16001
+## Interface: 16002
 ## Title: ChainSense
 ## Notes: Lightweight quest chain indicator for WoW: Forever — shows chain status, follow-ups, chain type, and a clickable Chain Inspector on enemy tooltips, target badge, quest pickup, and quest log.
 ## Author: railgan

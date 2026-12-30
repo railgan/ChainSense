@@ -10,6 +10,7 @@ manual-changelog:
 ignore:
   - .github
   - .gitignore
+  - AGENTS.md
   - Media
   - README.md
   - CHANGELOG.md

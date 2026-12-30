@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.1.1
+- Updated TOC `## Interface:` to **`16002`** for **World of Warcraft: Forever `1.60.2`**.
+
 ## v1.1.0
 ### New Features
 - **World Map Zone Quest XP**: Added a color-coded `XP: G … Y … O … R …` pill on the World Map (and inside Zone Prep) showing available quest XP per difficulty tier using WoW: Forever's exact XP scaling (`100% / 80% / 60% / 50%` + Classic rounding), plus hover breakdown with quest counts, exact XP, and **% of your current level**.

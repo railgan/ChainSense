@@ -1,6 +1,6 @@
 # ChainSense (WoW: Forever)
 
-A lightweight, focused quest-chain indicator for **World of Warcraft: Forever** (`Interface 16001`).
+A lightweight, focused quest-chain indicator for **World of Warcraft: Forever** (`Interface 16002`).
 
 No bloat, no map clutter — it answers two questions at a glance so you can prioritize your quests:
 1. **Is this quest part of a chain (and does it have a follow-up)?**
