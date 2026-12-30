@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.0
+### New Features
+- **World Map Zone Quest XP**: Added a color-coded `XP: G … Y … O … R …` pill on the World Map (and inside Zone Prep) showing available quest XP per difficulty tier using WoW: Forever's exact XP scaling (`100% / 80% / 60% / 50%` + Classic rounding), plus hover breakdown with quest counts, exact XP, and **% of your current level**.
+- **Clickable Zone Quests Popup**: Clicking the World Map XP pill (or the Zone Prep XP bar) now opens a scrollable list of every quest counted for that zone, with `[All] / [G] / [Y] / [O] / [R] / [Grey]` filters, `[In Log]` indicators, chain tags, hover details (quest ID, starter/turn-in NPCs, objectives, chain steps), and click-to-open Chain Inspector.
+- **Zone Prep Upgrades**: Added required item quantities (`4x`), difficulty-colored quest levels (`Lv 35–42`), `[My Lv]` filter (persisted across sessions), `(also drops from mobs)` tooltip notes, tradeable Misc quest turn-ins (e.g. *Green Hills of Stranglethorn* pages, *Un'Goro Soil*, *Power Crystals*), buyable quest-starting items, sub-zone mapping, and Class/Profession quest indexing.
+
+### Accuracy & Filtering Fixes
+- **Strict Buyable Item Verification**: Strictly rejects BoP, Quest-bound, Quest-class (on AH), Conjured, and Party-Loot items; uses async `C_Item.RequestLoadItemDataByID` with retry so uncached items are never guessed or permanently stuck hidden.
+- **Smart Vendor Checks**: Filters vendors by player faction and overworld spawns (skips opposite-faction, dungeon/raid, and Darkmoon Faire vendors) and enforces non-BoP checks on vendor items.
+- **Profession & Obtainability Filtering**: Automatically excludes quests requiring professions/specializations you haven't learned, Questie `hiddenQuests`, leftover SoD Nightmare Incursions, holiday/event/BG sorts, completed breadcrumbs/follow-ups, mutually-exclusive (`exclusiveTo`) siblings, level-locked (`requiredLevel > playerLevel`) quests, unspawned/opposite-faction starters, and dungeon/raid quests on overworld maps.
+- **Performance & 12.0 Safety**: Added per-zone caching for Zone Prep & Zone XP, live bag/bank count refreshes without recomputing, and full WoW 12.0 / Forever secret-value guards.
+
 ## v1.0.0
 - Initial release for **World of Warcraft: Forever** (`Interface 16001`).
 - **Enemy Tooltips**: Shows chain status, step progress (`X/Y`), follow-up indicator, and next quest name; hold **Shift** while hovering to expand the entire chain.

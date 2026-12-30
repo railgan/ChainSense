@@ -6,8 +6,7 @@
 ## Category-enUS: Quests & Leveling
 ## SavedVariables: ChainSenseDB
 ## OptionalDeps: QuestieDB, Questie
-# Uncomment and set your CurseForge Project ID once created:
-# ## X-Curse-Project-ID: YOUR_PROJECT_ID
+## X-Curse-Project-ID: 1915721
 
 Core.lua
 ChainData.lua
